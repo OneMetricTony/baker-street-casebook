@@ -83,6 +83,24 @@
   .opts .btn { text-align:left; }
   .chip { display:inline-block; width:22px; height:22px; line-height:19px; text-align:center; border:2px solid var(--red); border-radius:50%; color:#f0b3aa; font:bold 12px system-ui, sans-serif; margin-left:3px; }
   .entry.focus { border-color:var(--accent); }
+  .tools { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin:8px 0 4px; }
+  .tools .btn { padding:8px 2px; font-size:13px; font-family:system-ui, sans-serif; white-space:nowrap; }
+  .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:30; display:flex; align-items:flex-end; justify-content:center; }
+  .modal { background:var(--card); border:1px solid var(--line); border-radius:16px 16px 0 0; width:100%; max-width:640px; max-height:88vh; overflow:auto;
+           padding:14px 16px calc(18px + env(safe-area-inset-bottom)); }
+  .modal-bg.full .modal { max-height:100vh; height:100vh; border-radius:0; display:flex; flex-direction:column; }
+  .modal-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:18px; }
+  .modal .label { margin:14px 0 6px; color:var(--dim); font-size:15px; }
+  .modal input[type=range] { width:100%; accent-color:var(--accent); }
+  .segs { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; }
+  .segs .btn { font-size:14px; padding:10px 4px; }
+  .summary { white-space:pre-wrap; }
+  .mapwrap { display:flex; flex-direction:column; flex:1; min-height:0; }
+  .mapview { flex:1; min-height:0; overflow:hidden; position:relative; touch-action:none; background:#0d0b08; border-radius:10px; }
+  .mapview img { position:absolute; left:0; top:0; transform-origin:0 0; max-width:none; user-select:none; -webkit-user-drag:none; }
+  .mapbar { display:grid; grid-template-columns:1.3fr repeat(5, 1fr); gap:6px; margin-top:8px; }
+  .mapbar .btn { padding:10px 2px; font-family:system-ui, sans-serif; }
+  .mapnum { font-family:ui-monospace, Consolas, monospace; font-size:18px; text-align:center; padding:8px 4px; }
   #player { position:fixed; left:0; right:0; bottom:0; z-index:10; background:#120f0b; border-top:1px solid var(--line);
             padding:10px 14px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:10px; align-items:center; }
   #player[hidden] { display:none; }
@@ -158,14 +176,19 @@
     return f;
   }
 
-  // ------------------------------------------------------------ reading aloud
+  // ------------------------------------------------------------ reading aloud (phone or home speaker)
   var audio = new Audio();
-  var reader = { queue: [], token: 0, segEl: null };
+  var reader = { queue: [], token: 0, segEl: null, casting: null, lastItems: null };
+  var SET = { out: 'bedroom', rate: 1, vol: null };
+  try { Object.assign(SET, JSON.parse(localStorage.getItem('casebook-settings') || '{}')); } catch (e) {}
+  function keepSet() { try { localStorage.setItem('casebook-settings', JSON.stringify(SET)); } catch (e) {} }
+  var OUT_NAMES = { phone: 'this phone', bedroom: 'the bedroom speaker', living: 'the living room speaker' };
   var primed = false;
   function prime() { if (primed) return; primed = true; try { audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='; var p = audio.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
   function stopReading() {
     reader.token++; reader.queue = []; audio.pause(); audio.removeAttribute('src');
     if (reader.segEl) reader.segEl.classList.remove('now');
+    if (reader.casting) { post('/cast_stop', { case: S.caseId, speaker: reader.casting }).catch(function () {}); reader.casting = null; }
     $('player').hidden = true;
   }
   function playClip(name, tok) {
@@ -174,12 +197,19 @@
       audio.onended = function () { res(true); };
       audio.onerror = function () { res(true); };
       audio.src = '/audio/' + name;
+      audio.defaultPlaybackRate = audio.playbackRate = SET.rate;
       var p = audio.play(); if (p && p.catch) p.catch(function () { res(true); });
       reader.skip = function () { res(true); };
     });
   }
+  function showPlayer(who, text) {
+    $('pwhat').innerHTML = ''; $('pwhat').appendChild(el('b', { text: who })); $('pwhat').appendChild(document.createTextNode('  ' + text));
+  }
   // items: [{who, text, el}]  — speaks them in order, highlighting each paragraph
   async function speak(items) {
+    if (!items || !items.length) return;
+    reader.lastItems = items;
+    if (SET.out !== 'phone') return castSpeak(items);
     stopReading();
     var tok = reader.token;
     $('player').hidden = false;
@@ -197,7 +227,7 @@
       if (reader.segEl) reader.segEl.classList.remove('now');
       reader.segEl = it.el || null;
       if (it.el) { it.el.classList.add('now'); it.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
-      $('pwhat').innerHTML = ''; $('pwhat').appendChild(el('b', { text: charOf(it.who).name })); $('pwhat').appendChild(document.createTextNode('  ' + it.text));
+      showPlayer(charOf(it.who).name, it.text);
       reader.skipSeg = false;
       for (var k = 0; k < clips.length; k++) {
         if (tok !== reader.token || reader.skipSeg) break;
@@ -206,8 +236,132 @@
     }
     if (tok === reader.token) stopReading();
   }
+  // the whole reading is mixed into one clip on the laptop and cast to the Nest
+  async function castSpeak(items) {
+    stopReading();
+    var tok = reader.token, spk = SET.out;
+    $('player').hidden = false;
+    showPlayer('Preparing', 'for ' + OUT_NAMES[spk] + '…');
+    try {
+      await post('/cast', { case: S.caseId, speaker: spk, rate: SET.rate, items: items.map(function (x) { return { who: x.who, text: x.text }; }) });
+    } catch (e) { if (tok === reader.token) { $('player').hidden = true; toast('Speaker: ' + e.message, 6000); } return; }
+    if (tok !== reader.token) { post('/cast_stop', { case: S.caseId, speaker: spk }).catch(function () {}); return; }
+    reader.casting = spk;
+    var first = items[0];
+    showPlayer('On ' + OUT_NAMES[spk].replace('the ', ''), charOf(first.who).name + ': ' + first.text);
+    var played = false, quiet = 0;
+    while (tok === reader.token) {
+      await new Promise(function (r) { setTimeout(r, 2000); });
+      if (tok !== reader.token) return;
+      var st = await post('/cast_status', { case: S.caseId, speaker: spk }).catch(function () { return {}; });
+      if (st.state === 'PLAYING' || st.state === 'BUFFERING') { played = true; quiet = 0; }
+      else if (played || ++quiet > 5) break;
+    }
+    if (tok === reader.token) { reader.casting = null; $('player').hidden = true; }
+  }
   $('pstop').onclick = stopReading;
-  $('pskip').onclick = function () { reader.skipSeg = true; audio.pause(); if (reader.skip) reader.skip(); };
+  $('pskip').onclick = function () {
+    if (reader.casting) return stopReading();
+    reader.skipSeg = true; audio.pause(); if (reader.skip) reader.skip();
+  };
+
+  // ------------------------------------------------------------ pop-up windows
+  function modal(title, body, full) {
+    var bg = el('div', { class: 'modal-bg' + (full ? ' full' : '') });
+    var box = el('div', { class: 'modal' }, [
+      el('div', { class: 'modal-head' }, [el('b', { text: title }), el('button', { class: 'btn', text: '✕', 'aria-label': 'Close', onclick: function () { bg.remove(); } })]),
+      body]);
+    bg.appendChild(box);
+    bg.addEventListener('click', function (e) { if (e.target === bg) bg.remove(); });
+    document.body.appendChild(bg);
+    return bg;
+  }
+
+  function settingsWindow() {
+    var body = el('div');
+    body.appendChild(el('div', { class: 'label', text: 'Voices play on' }));
+    var seg = el('div', { class: 'segs' });
+    [['bedroom', 'Bedroom speaker'], ['living', 'Living room'], ['phone', 'This phone']].forEach(function (o) {
+      seg.appendChild(el('button', { class: 'btn' + (SET.out === o[0] ? ' primary' : ''), text: o[1], onclick: function () {
+        stopReading(); SET.out = o[0]; keepSet(); bg.remove(); settingsWindow();
+      } }));
+    });
+    body.appendChild(seg);
+    var rl = el('div', { class: 'label', text: 'Speech speed: ' + SET.rate.toFixed(2) + '×' });
+    var rate = el('input', { type: 'range', min: '0.6', max: '1.6', step: '0.05', value: String(SET.rate) });
+    rate.oninput = function () { SET.rate = parseFloat(rate.value); rl.textContent = 'Speech speed: ' + SET.rate.toFixed(2) + '×'; audio.playbackRate = SET.rate; keepSet(); };
+    body.appendChild(rl); body.appendChild(rate);
+    if (SET.out !== 'phone') {
+      var vl = el('div', { class: 'label', text: 'Speaker volume' });
+      var vol = el('input', { type: 'range', min: '0', max: '100', step: '5', value: '50' });
+      var tv; vol.oninput = function () { vl.textContent = 'Speaker volume: ' + vol.value + '%'; clearTimeout(tv); tv = setTimeout(function () {
+        post('/cast_volume', { case: S.caseId, speaker: SET.out, volume: vol.value / 100 }).catch(function (e) { toast(e.message); }); }, 250); };
+      post('/cast_status', { case: S.caseId, speaker: SET.out }).then(function (j) {
+        if (typeof j.volume === 'number') { vol.value = Math.round(j.volume * 100); vl.textContent = 'Speaker volume: ' + vol.value + '%'; }
+        else if (j.error) vl.textContent = 'Speaker volume (speaker not reachable: ' + j.error + ')';
+      }).catch(function () {});
+      body.appendChild(vl); body.appendChild(vol);
+    }
+    body.appendChild(el('div', { class: 'row', style: 'margin-top:14px' }, [
+      el('button', { class: 'btn', text: '▶ Test voice', onclick: function () { prime(); speak([{ who: 'narrator', text: 'The fog rolls in over Baker Street. The game is afoot.' }]); } }),
+      el('button', { class: 'btn', text: '🔁 Repeat last', onclick: function () { prime(); speak(reader.lastItems); } })]));
+    var bg = modal('Sound', body);
+  }
+
+  async function summaryWindow() {
+    var body = el('div', null, [el('p', { class: 'hint', text: 'The casebook clerk is writing up what you know so far… (about 15 seconds)' })]);
+    modal('Case summary', body);
+    try {
+      var j = await post('/summary', { case: S.caseId });
+      body.innerHTML = '';
+      body.appendChild(el('p', { class: 'summary', text: j.text }));
+      body.appendChild(el('button', { class: 'btn primary', text: '▶ Read aloud', onclick: function () { prime(); speak([{ who: 'narrator', text: j.text }]); } }));
+      body.appendChild(el('p', { class: 'hint', text: 'Built only from the entries you have read, your conversations and your notes. It does not cost a lead.' }));
+    } catch (e) { body.innerHTML = ''; body.appendChild(el('p', { class: 'err', text: e.message })); }
+  }
+
+  function mapWindow() {
+    if (!S.st.map_url) return toast('No map for this case.');
+    var view = el('div', { class: 'mapview' });
+    var img = el('img', { src: '/case-files/' + S.st.map_url, alt: 'Map of London', draggable: 'false' });
+    view.appendChild(img);
+    var num = el('input', { type: 'text', inputmode: 'numeric', placeholder: 'No.', class: 'mapnum' });
+    var bar = el('div', { class: 'mapbar' }, [num]);
+    ['NW', 'WC', 'EC', 'SW', 'SE'].forEach(function (d) {
+      bar.appendChild(el('button', { class: 'btn', text: d, onclick: function () {
+        if (!num.value.trim()) return toast('Type the block number first, then tap its district.');
+        bg.remove(); go(num.value.trim() + ' ' + d);
+      } }));
+    });
+    var body = el('div', { class: 'mapwrap' }, [view, bar,
+      el('p', { class: 'hint', text: 'Pinch or scroll to zoom, drag to move. Type a block number and tap its district to go there.' })]);
+    var bg = modal('Map of London', body, true);
+    // pan and zoom
+    var s = 1, x = 0, y = 0, pts = {}, last = null;
+    function apply() { img.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + s + ')'; }
+    function fit() { s = view.clientHeight / img.naturalHeight; x = (view.clientWidth - img.naturalWidth * s) / 2; y = 0; apply(); }
+    if (img.complete && img.naturalWidth) setTimeout(fit, 0); else img.onload = fit;
+    function zoomAt(cx, cy, f) {
+      var r = view.getBoundingClientRect(), px = cx - r.left, py = cy - r.top;
+      var ns = Math.max(0.15, Math.min(4, s * f));
+      x = px - (px - x) * ns / s; y = py - (py - y) * ns / s; s = ns; apply();
+    }
+    view.addEventListener('wheel', function (e) { e.preventDefault(); zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });
+    view.addEventListener('pointerdown', function (e) { view.setPointerCapture(e.pointerId); pts[e.pointerId] = { x: e.clientX, y: e.clientY }; last = null; });
+    view.addEventListener('pointermove', function (e) {
+      if (!pts[e.pointerId]) return;
+      var ids = Object.keys(pts);
+      if (ids.length === 1) { x += e.clientX - pts[e.pointerId].x; y += e.clientY - pts[e.pointerId].y; apply(); }
+      pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+      if (ids.length === 2) {
+        var a = pts[ids[0]], b2 = pts[ids[1]], d = Math.hypot(a.x - b2.x, a.y - b2.y);
+        if (last) zoomAt((a.x + b2.x) / 2, (a.y + b2.y) / 2, d / last);
+        last = d;
+      }
+    });
+    function up(e) { delete pts[e.pointerId]; last = null; }
+    view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+  }
 
   // one paragraph may hold several pieces (narration + a character's words); speak them in order
   function entryView(title, code, segs, extra) {
@@ -312,6 +466,12 @@
     ]);
     head.style.justifyContent = 'space-between';
     app.appendChild(head);
+    app.appendChild(el('div', { class: 'tools' }, [
+      el('button', { class: 'btn', text: '🗺 Map', onclick: mapWindow }),
+      el('button', { class: 'btn', text: '📜 Summary', onclick: summaryWindow }),
+      el('button', { class: 'btn', text: '🔁 Repeat', onclick: function () { prime(); if (reader.lastItems) speak(reader.lastItems); else toast('Nothing has been read yet.'); } }),
+      el('button', { class: 'btn', text: '🔊 ' + ({ phone: 'Phone', bedroom: 'Bedroom', living: 'Living' })[SET.out], onclick: settingsWindow })
+    ]));
     app.appendChild(el('h1', { text: st.title }));
     if (st.subtitle) app.appendChild(el('p', { class: 'sub', text: st.subtitle }));
     var tabs = [['story', 'Story'], ['travel', 'Travel'], ['talk', 'Talk']].concat(st.newspaper && st.newspaper.length ? [['paper', 'Paper']] : []).concat([['notes', 'Notes'], ['close', st.closed ? 'Solution' : 'Close']]);
@@ -450,7 +610,9 @@
       return d;
     }
     (S.st.talks[S.who] || []).slice(-30).forEach(function (m) { bubble(m.from, m.text); });
-    b.appendChild(el('h2', { text: charOf(S.who).name }));
+    var lastReply = (S.st.talks[S.who] || []).filter(function (m) { return m.from !== 'you'; }).pop();
+    b.appendChild(el('div', { class: 'row', style: 'justify-content:space-between' }, [el('h2', { text: charOf(S.who).name }),
+      lastReply ? el('button', { class: 'btn', text: '🔁 Repeat ' + charOf(S.who).name.split(' ')[0], onclick: function () { prime(); speak([{ who: S.who, text: lastReply.text }]); } }) : null]));
     if (charOf(S.who).role) b.appendChild(el('p', { class: 'sub', text: charOf(S.who).role }));
     b.appendChild(chat);
 

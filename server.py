@@ -591,6 +591,135 @@ def letter_value(ch):
     return ord(ch.lower()) - 96
 
 
+# ---------------------------------------------------------------- home speakers (Google Nest)
+# The Nest fetches audio over the LAN. node.exe already has a firewall allow rule and the house voice
+# front (port 8770) serves anything in the house voice clips folder, so mixed clips are copied there.
+
+HOUSE_CLIPS = os.environ.get("SHERLOCK_HOUSE_CLIPS", r"C:\Users\7humi\Documents\scripts\nest\voice\clips")
+HOUSE_FRONT_PORT = 8770
+SPEAKERS = {
+    "bedroom": ("10.0.0.198", "208c60e5-705b-9d9a-924c-d2cf88a59d21", "Google Nest Mini", "bedroom speaker"),
+    "living": ("10.0.0.54", "da9acfc8-3da4-7a65-45e7-81c134a23b6c", "Nest Audio", "Living Room speaker"),
+}
+
+
+def lan_ip():
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.connect((SPEAKERS["bedroom"][0], 8009))
+    ip = s.getsockname()[0]
+    s.close()
+    return ip
+
+
+class Caster:
+    def __init__(self, key):
+        self.key, self.cast, self.lock = key, None, threading.Lock()
+
+    def _cc(self):
+        if self.cast is None:
+            import pychromecast
+            from uuid import UUID
+            ip, uuid, model, name = SPEAKERS[self.key]
+            self.cast = pychromecast.get_chromecast_from_host((ip, 8009, UUID(uuid), model, name))
+            self.cast.wait(timeout=10)
+        return self.cast
+
+    def play(self, path):
+        os.makedirs(HOUSE_CLIPS, exist_ok=True)
+        mine = sorted(f for f in os.listdir(HOUSE_CLIPS) if f.startswith("bsi-"))
+        for f in mine[:-20]:
+            try:
+                os.remove(os.path.join(HOUSE_CLIPS, f))
+            except OSError:
+                pass
+        name = "bsi-%d-%s" % (int(time.time() * 1000), os.path.basename(path))
+        shutil.copy(path, os.path.join(HOUSE_CLIPS, name))
+        url = "http://%s:%d/clips/%s" % (lan_ip(), HOUSE_FRONT_PORT, name)
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    mc = self._cc().media_controller
+                    mc.play_media(url, "audio/mpeg")
+                    mc.block_until_active(timeout=10)
+                    return url
+                except Exception as e:
+                    self.cast = None
+                    if attempt == 2:
+                        raise
+                    log("cast reconnect:", e)
+
+    def status(self):
+        try:
+            st = self._cc().media_controller.status
+            return {"state": st.player_state, "volume": round(self._cc().status.volume_level, 2)}
+        except Exception as e:
+            self.cast = None
+            return {"state": "UNKNOWN", "error": str(e)[:200]}
+
+    def stop(self):
+        try:
+            self._cc().media_controller.stop()
+        except Exception:
+            self.cast = None
+
+    def volume(self, v):
+        self._cc().set_volume(max(0.0, min(1.0, float(v))))
+
+
+CASTERS = {k: Caster(k) for k in SPEAKERS}
+
+
+def mix(case, items, rate=1.0):
+    """Render every piece in its own voice, then join them into one mp3 (one cast per reading, no gaps)."""
+    rate = max(0.5, min(2.0, float(rate or 1)))
+    parts = []
+    for it in items:
+        who = it.get("who", "narrator")
+        if who != "narrator" and who not in case["characters"]:
+            who = "narrator"
+        for s in sentences(it.get("text", "")):
+            parts.append((who, s))
+    if not parts:
+        raise RuntimeError("nothing to read")
+    names = list(RENDER_POOL.map(lambda p: render(case, p[0], p[1]), parts))
+    key = hashlib.sha1(json.dumps([names, rate]).encode()).hexdigest()[:20]
+    out = os.path.join(AUDIO, "mix-%s.mp3" % key)
+    if os.path.exists(out):
+        return out
+    args, chains = ["ffmpeg", "-y", "-loglevel", "error"], []
+    for i, n in enumerate(names):
+        args += ["-i", os.path.join(AUDIO, n)]
+        chains.append("[%d:a]aresample=24000,aformat=channel_layouts=mono,apad=pad_dur=0.25[a%d]" % (i, i))
+    filt = ";".join(chains) + ";" + "".join("[a%d]" % i for i in range(len(names))) + \
+        "concat=n=%d:v=0:a=1,atempo=%.2f,adelay=300,apad=pad_dur=1.2[o]" % (len(names), rate)
+    subprocess.run(args + ["-filter_complex", filt, "-map", "[o]", "-ar", "44100", "-b:a", "128k", out + ".mp3"], check=True)
+    os.replace(out + ".mp3", out)
+    return out
+
+
+SUMMARY_SYSTEM = ("You keep the casebook for a group playing a Sherlock Holmes detective game as the Baker Street "
+                  "Irregulars. From the scenes they have read, their conversations and their notes, write a short "
+                  "spoken recap: who they have met and what each said that matters, key facts (names, dates, places, "
+                  "objects), the circled letters they hold, and the open questions. Use only what is given; do not "
+                  "guess the solution or suggest where to go. Plain sentences, no markdown, under 250 words.")
+
+
+def summary(case, save):
+    parts = ["[The case begins]\n" + scene_text(case, segments(case.get("intro", "")))]
+    for e in visited_entries(case, save):
+        parts.append("[%s %s%s]\n%s" % (e["code"], e["name"], (" - " + e["label"]) if e["label"] else "",
+                                        scene_text(case, e["segments"])))
+    for k, t in save.get("talks", {}).items():
+        nm = case["characters"].get(k, {}).get("name", k)
+        parts.append("[Conversation with %s]\n" % nm + "\n".join(
+            "%s: %s" % ("Irregulars" if m["from"] == "you" else nm, m["text"]) for m in t[-16:]))
+    if save.get("notes"):
+        parts.append("[Players' notes]\n" + save["notes"])
+    parts.append("Circled letters: " + (", ".join(save["letters"]) or "none"))
+    return one_shot(SUMMARY_SYSTEM, "\n\n".join(parts)[-60000:], os.environ.get("SHERLOCK_SUMMARY_MODEL", "sonnet"))
+
+
 def api(path, body, raw=None):
     if path == "/cases":
         return {"cases": list_cases()}
@@ -636,6 +765,23 @@ def api(path, body, raw=None):
                 visit(case, save, code, None, counts=False)
             write_save(case["id"], save)
         return {"ok": ok, "code": code, "how": how, "state": public_case(case, save)}
+    if path == "/cast":
+        key = body.get("speaker")
+        if key not in CASTERS:
+            return {"error": "unknown speaker"}
+        f = mix(case, body.get("items", []), body.get("rate", 1))
+        CASTERS[key].play(f)
+        return {"ok": True, "speaker": SPEAKERS[key][3]}
+    if path == "/cast_status":
+        return CASTERS[body.get("speaker", "bedroom")].status()
+    if path == "/cast_stop":
+        CASTERS[body.get("speaker", "bedroom")].stop()
+        return {"ok": True}
+    if path == "/cast_volume":
+        CASTERS[body.get("speaker", "bedroom")].volume(body.get("volume", 0.5))
+        return {"ok": True}
+    if path == "/summary":
+        return {"text": summary(case, save)}
     if path == "/directory":
         return {"entries": london_directory()}
     if path == "/find":
