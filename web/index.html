@@ -75,6 +75,14 @@
   .mark { font:14px system-ui, sans-serif; margin-top:6px; padding:8px 10px; border-radius:8px; background:var(--card2); }
   .mark.ok { border-left:4px solid var(--green); } .mark.no { border-left:4px solid var(--red); }
   .score { font-size:22px; text-align:center; margin:10px 0; }
+  .seg.doc { font-family:ui-monospace, Consolas, monospace; font-size:14px; white-space:pre-wrap; background:#e9dfc9; color:#2a2318; border-radius:6px; padding:10px; }
+  .seg .narr { color:var(--dim); }
+  .note { color:#e08a7c; font-style:italic; font-size:15px; margin:4px 8px 10px; }
+  img.pic { width:100%; border-radius:8px; margin:6px 0 10px; }
+  .opts { display:flex; flex-direction:column; gap:8px; margin-top:8px; }
+  .opts .btn { text-align:left; }
+  .chip { display:inline-block; width:22px; height:22px; line-height:19px; text-align:center; border:2px solid var(--red); border-radius:50%; color:#f0b3aa; font:bold 12px system-ui, sans-serif; margin-left:3px; }
+  .entry.focus { border-color:var(--accent); }
   #player { position:fixed; left:0; right:0; bottom:0; z-index:10; background:#120f0b; border-top:1px solid var(--line);
             padding:10px 14px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:10px; align-items:center; }
   #player[hidden] { display:none; }
@@ -201,27 +209,38 @@
   $('pstop').onclick = stopReading;
   $('pskip').onclick = function () { reader.skipSeg = true; audio.pause(); if (reader.skip) reader.skip(); };
 
-  function segView(s) {
-    var d = el('div', { class: 'seg' + (s.who !== 'narrator' ? ' said' : '') });
-    if (s.who !== 'narrator') {
-      d.style.borderLeftColor = colorOf(s.who);
-      var w = el('span', { class: 'who', text: charOf(s.who).name }); w.style.color = colorOf(s.who); d.appendChild(w);
-    }
-    d.appendChild(document.createTextNode(s.text));
-    d.onclick = function () { prime(); speakFrom(d); };
-    return d;
-  }
-  function entryView(title, code, segs) {
+  // one paragraph may hold several pieces (narration + a character's words); speak them in order
+  function entryView(title, code, segs, extra) {
     var box = el('div', { class: 'card entry' });
     var items = [];
-    var play = el('button', { class: 'btn', text: '▶ Read aloud', onclick: function () { prime(); speak(items); } });
+    var play = el('button', { class: 'btn', text: '▶ Read', onclick: function () { prime(); speak(items); } });
     box.appendChild(el('h3', null, [el('span', null, [code ? el('span', { class: 'code', text: code + '  ' }) : null, title]), play]));
-    segs.forEach(function (s) { var d = segView(s); items.push({ who: s.who, text: s.text, el: d }); d._items = items; box.appendChild(d); });
+    var cur = null, curP = null;
+    segs.forEach(function (s) {
+      if (s.kind === 'note') { box.appendChild(el('div', { class: 'note', text: s.text })); cur = null; return; }
+      if (s.kind === 'img') { box.appendChild(el('img', { class: 'pic', src: '/case-files/' + S.caseId + '/' + s.text, alt: '' })); cur = null; return; }
+      if (s.kind === 'doc') {
+        var d0 = el('div', { class: 'seg doc', text: s.text }); box.appendChild(d0);
+        var i0 = items.length;
+        items.push({ who: 'narrator', text: s.text, el: d0 });
+        d0.onclick = function () { prime(); speak(items.slice(i0)); }; cur = null; return;
+      }
+      if (!cur || s.p !== curP) {
+        cur = el('div', { class: 'seg' }); curP = s.p; box.appendChild(cur);
+        (function (d, i) { d.onclick = function () { prime(); speak(items.slice(i)); }; })(cur, items.length);
+      }
+      if (s.who !== 'narrator') {
+        cur.classList.add('said'); cur.style.borderLeftColor = colorOf(s.who);
+        if (!cur._who) { var w = el('span', { class: 'who', text: charOf(s.who).name }); w.style.color = colorOf(s.who); cur.insertBefore(w, cur.firstChild); cur._who = true; }
+      }
+      if (cur._n) cur.appendChild(document.createTextNode(' '));
+      cur.appendChild(el('span', { class: s.who === 'narrator' && cur._who ? 'narr' : '', text: s.text }));
+      cur._n = (cur._n || 0) + 1;
+      items.push({ who: s.who, text: s.text, el: cur });
+    });
+    if (extra) box.appendChild(extra);
+    box._items = items;
     return box;
-  }
-  function speakFrom(d) {
-    var items = d._items, i = items.findIndex(function (x) { return x.el === d; });
-    speak(items.slice(i));
   }
 
   // ------------------------------------------------------------ recording
@@ -275,9 +294,11 @@
   function render() {
     var st = S.st;
     app.innerHTML = '';
+    var chips = el('span', { class: 'chips' });
+    (st.letters || []).forEach(function (L) { chips.appendChild(el('span', { class: 'chip', text: L, title: 'Circled letter' })); });
     var head = el('div', { class: 'row' }, [
       el('button', { class: 'btn', text: '‹ Cases', onclick: function () { S.caseId = null; keep(); home(); } }),
-      el('span', { class: 'hint', text: st.visited.length + ' lead' + (st.visited.length === 1 ? '' : 's') + ' followed' })
+      el('span', { class: 'hint' }, [st.leads + ' lead' + (st.leads === 1 ? '' : 's') + (st.penalty ? ' · −' + st.penalty + ' pts' : '') + ' ', chips])
     ]);
     head.style.justifyContent = 'space-between';
     app.appendChild(head);
@@ -292,45 +313,87 @@
     ({ story: storyTab, travel: travelTab, talk: talkTab, notes: notesTab, close: closeTab })[S.tab](body);
   }
 
+  // visit an entry (or one of its options), show it at the top of the Story tab and read it out
+  async function go(code, opt) {
+    prime();
+    try {
+      var j = await post('/visit', { case: S.caseId, code: code, opt: opt || null });
+      S.st = j.state; S.tab = 'story'; S.focus = j.code + '|' + (j.opt || ''); keep(); render();
+      if (!j.new) toast('Already read, and nothing new here: no lead spent.');
+      readFocused();
+    } catch (e) { toast(e.message, 6000); }
+  }
+  function readFocused() {
+    var card = app.querySelector('.entry.focus');
+    if (card) { card.scrollIntoView({ block: 'start' }); speak(card._items); }
+  }
+  function entryCard(v) {
+    var extra = null;
+    if (v.options && v.options.length) {
+      extra = el('div', { class: 'opts' });
+      v.options.forEach(function (o) {
+        var done = S.st.visited.some(function (x) { return x.code === v.code && x.opt === o.key; });
+        extra.appendChild(el('button', { class: 'btn' + (done ? '' : ' primary'), text: (done ? '✓ ' : '') + o.label + (done ? '' : '  (1 lead)'), onclick: function () { go(v.code, o.key); } }));
+      });
+    }
+    var card = entryView((v.name || '') + (v.label ? ' — ' + v.label : ''), v.code, v.segments, extra);
+    if (S.focus === v.code + '|' + (v.opt || '')) card.classList.add('focus');
+    return card;
+  }
+
   function storyTab(b) {
+    var vis = S.st.visited.slice().reverse();
+    if (!vis.length) b.appendChild(el('p', { class: 'hint', text: 'Read the case below, then go to Travel and enter the first location you want to visit.' }));
+    vis.forEach(function (v) { b.appendChild(entryCard(v)); });
     b.appendChild(entryView('The case begins', null, S.st.intro));
-    S.st.visited.slice().reverse().forEach(function (v) { b.appendChild(entryView(v.name, v.code, v.segments)); });
-    if (!S.st.visited.length) b.appendChild(el('p', { class: 'hint', text: 'Read the case, then go to Travel and enter the first location you want to visit.' }));
   }
 
   function travelTab(b) {
-    var input = el('input', { type: 'text', id: 'code', placeholder: 'e.g. 14 SE', autocomplete: 'off', autocapitalize: 'characters' });
-    async function go(code) {
-      prime();
-      try {
-        var j = await post('/visit', { case: S.caseId, code: code || input.value });
-        S.st = j.state; S.tab = 'story'; keep(); render();
-        var v = S.st.visited.find(function (x) { return x.code === j.code; });
-        var card = app.querySelector('.entry:nth-of-type(2)');
-        if (v) { var segs = card ? card.querySelectorAll('.seg') : []; speak(v.segments.map(function (s, i) { return { who: s.who, text: s.text, el: segs[i] }; })); }
-      } catch (e) { toast(e.message); }
-    }
-    var form = el('form', { class: 'row', onsubmit: function (e) { e.preventDefault(); go(); } }, [input, el('button', { class: 'btn primary', type: 'submit', text: 'Go' })]);
+    var input = el('input', { type: 'text', id: 'code', placeholder: 'e.g. 8 NW', autocomplete: 'off', autocapitalize: 'characters' });
+    var form = el('form', { class: 'row', onsubmit: function (e) { e.preventDefault(); go(input.value); } }, [input, el('button', { class: 'btn primary', type: 'submit', text: 'Go' })]);
     b.appendChild(el('h2', { text: 'Follow a lead' }));
     b.appendChild(form);
-    b.appendChild(el('p', { class: 'hint', text: 'Type the location number from the map or directory (like 14 SE) or a named place in this case. Each visit counts as one lead.' }));
+    b.appendChild(el('p', { class: 'hint', text: 'Look the place up in the London Directory or on the map from the box, then type its number and area (like 8 NW). Each new entry read counts as one lead; circled letters are tracked for you.' }));
     if (S.st.map_url) b.appendChild(el('img', { class: 'map', src: '/case-files/' + S.caseId + '/' + S.st.map_url, alt: 'Map of London' }));
     if (S.st.directory && S.st.directory.length) {
       b.appendChild(el('h2', { text: 'Directory' }));
       var f = el('input', { type: 'text', placeholder: 'Search the directory…' });
       var t = el('table', { class: 'dir' });
-      function fill() {
+      var fill = function () {
         t.innerHTML = '';
         var q = f.value.toLowerCase();
         S.st.directory.filter(function (d) { return !q || (d.name + ' ' + (d.note || '')).toLowerCase().indexOf(q) !== -1; }).forEach(function (d) {
           t.appendChild(el('tr', { onclick: function () { input.value = d.code; input.focus(); } }, [el('td', null, [d.name, d.note ? el('div', { class: 'hint', text: d.note }) : null]), el('td', { class: 'c', text: d.code })]));
         });
-      }
+      };
       f.oninput = fill; fill();
       b.appendChild(f); b.appendChild(t);
     }
+    if (S.st.accuse_rule) {
+      b.appendChild(el('h2', { text: 'Accuse' }));
+      b.appendChild(el('p', { class: 'hint', text: S.st.accuse_rule }));
+      var who = el('input', { type: 'text', placeholder: 'First name of the culprit' });
+      b.appendChild(el('form', { class: 'row', onsubmit: async function (e) {
+        e.preventDefault(); prime();
+        if (!who.value.trim() || !confirm('Accuse "' + who.value.trim() + '"? A wrong accusation costs 10 points.')) return;
+        try {
+          var j = await post('/accuse', { case: S.caseId, name: who.value });
+          S.st = j.state;
+          if (j.ok) { S.tab = 'story'; S.focus = j.code + '|'; keep(); render(); toast('Correct! ' + j.how + ' → ' + j.code, 6000); readFocused(); }
+          else { render(); toast('Wrong: ' + j.how + ' → ' + j.code + ' is not it. −10 points.', 7000); }
+        } catch (err) { toast(err.message); }
+      } }, [who, el('button', { class: 'btn danger', type: 'submit', text: 'Accuse' })]));
+      (S.st.accusations || []).forEach(function (a) { b.appendChild(el('div', { class: 'hint', text: (a.ok ? '✓ ' : '✗ ') + a.name + ' (' + a.how + ' → ' + a.code + ')' })); });
+    }
     b.appendChild(el('h2', { text: 'Visited' }));
-    b.appendChild(el('p', { class: 'hint', text: S.st.visited.map(function (v) { return v.code + ' ' + v.name; }).join(' · ') || 'None yet.' }));
+    var list = el('div', { class: 'opts' });
+    S.st.visited.forEach(function (v) {
+      list.appendChild(el('button', { class: 'btn', text: v.code + '  ' + (v.name || '') + (v.label ? ' — ' + v.label : ''), onclick: function () {
+        S.tab = 'story'; S.focus = v.code + '|' + (v.opt || ''); render(); var c = app.querySelector('.entry.focus'); if (c) c.scrollIntoView();
+      } }));
+    });
+    if (!S.st.visited.length) list.appendChild(el('span', { class: 'hint', text: 'None yet.' }));
+    b.appendChild(list);
   }
 
   function talkTab(b) {
@@ -396,39 +459,43 @@
   function closeTab(b) {
     var st = S.st;
     if (!st.closed) {
-      b.appendChild(el('p', { class: 'sub', text: 'When you think you have solved it, answer the questions below. Speak or type each answer. Once you close the case the solution is revealed.' }));
-      st.questions.forEach(function (q, i) {
-        var ta = el('input', { type: 'text', placeholder: 'Your answer…' }); ta.value = st.answers[i] || '';
-        ta.onchange = function () { st.answers[i] = ta.value; post('/answer', { case: S.caseId, i: i, text: ta.value }).catch(function () {}); };
+      b.appendChild(el('p', { class: 'sub', text: 'When you think you have solved it, answer the questions below by voice or by typing. Closing the case locks the answers and reveals the solution.' }));
+      if (!st.questions.length) { b.appendChild(el('p', { class: 'hint', text: st.questions_note || 'No questions are unlocked yet.' })); return; }
+      var lastPart = null;
+      st.questions.forEach(function (q) {
+        if (q.part && q.part !== lastPart) { b.appendChild(el('h2', { text: 'Part ' + q.part + ' questions' })); lastPart = q.part; }
+        var ta = el('input', { type: 'text', placeholder: 'Your answer…' }); ta.value = st.answers[q.i] || '';
+        ta.onchange = function () { st.answers[q.i] = ta.value; post('/answer', { case: S.caseId, i: q.i, text: ta.value }).catch(function () {}); };
         var mic = el('button', { class: 'mic small', type: 'button' });
         recorder(mic, { idle: '🎙', rec: 'Send', work: '…' }, async function (blob) {
-          var j = await postAudio('/answer', { case: S.caseId, i: i }, blob); ta.value = st.answers[i] = j.text || '';
+          var j = await postAudio('/answer', { case: S.caseId, i: q.i }, blob); ta.value = st.answers[q.i] = j.text || '';
         });
-        b.appendChild(el('div', { class: 'q' }, [el('div', null, [el('span', { class: 'qq', text: (i + 1) + '. ' + q.q }), el('span', { class: 'pts', text: '  ' + q.points + ' pts' })]),
+        b.appendChild(el('div', { class: 'q' }, [el('div', null, [el('span', { class: 'qq', text: q.q }), el('span', { class: 'pts', text: '  ' + q.points + ' pts' })]),
           el('div', { class: 'row' }, [ta, mic])]));
       });
-      var go = el('button', { class: 'btn primary', text: 'Close the case and reveal the solution', onclick: async function () {
+      if (st.questions_note) b.appendChild(el('p', { class: 'hint', text: st.questions_note }));
+      var close = el('button', { class: 'btn primary', text: 'Close the case and reveal the solution', onclick: async function () {
         if (!confirm('Close the case? Answers are locked and the solution is shown.')) return;
-        go.disabled = true; go.textContent = 'Mr Holmes is reading your answers…';
-        try { S.st = await post('/close', { case: S.caseId }); render(); } catch (e) { toast(e.message); go.disabled = false; }
+        close.disabled = true; close.textContent = 'Mr Holmes is reading your answers…';
+        try { S.st = await post('/close', { case: S.caseId }); render(); } catch (e) { toast(e.message); close.disabled = false; }
       } });
-      b.appendChild(go);
+      b.appendChild(close);
       return;
     }
-    var marks = st.closed.marks || [], total = 0, got = 0;
-    st.questions.forEach(function (q, i) {
-      total += q.points; var m = marks[i] || {}; if (m.correct) got += q.points;
+    var marks = st.closed.marks || {}, total = 0, got = 0;
+    st.questions.forEach(function (q) {
+      total += q.points; var m = marks[q.i] || {}; if (m.correct) got += q.points;
       b.appendChild(el('div', { class: 'q' }, [
-        el('div', { class: 'qq', text: (i + 1) + '. ' + q.q }),
-        el('div', null, ['You said: ', el('i', { text: st.answers[i] || '(blank)' })]),
-        el('div', null, ['Answer: ', el('b', { text: st.official[i].answer })]),
+        el('div', { class: 'qq', text: q.q }),
+        el('div', null, ['You said: ', el('i', { text: st.answers[q.i] || '(blank)' })]),
+        el('div', null, ['Answer: ', el('b', { text: st.official[q.i] || '' })]),
         el('div', { class: 'mark ' + (m.correct ? 'ok' : m.correct === false ? 'no' : ''), text: (m.correct ? '✓ ' + q.points + ' pts — ' : m.correct === false ? '✗ 0 pts — ' : '? ') + (m.why || '') })
       ]));
     });
-    var leads = st.closed.leads, holmes = st.holmes_leads;
+    var holmes = st.holmes_leads;
     b.prepend(el('div', { class: 'card score' }, [
-      el('div', { text: got + ' / ' + total + ' points' }),
-      el('div', { class: 'hint', text: leads + ' leads followed' + (holmes ? ' · Holmes needed ' + holmes : '') + ' (check the rulebook for the lead penalty)' })
+      el('div', { text: (got - (st.penalty || 0)) + ' / ' + total + ' points' }),
+      el('div', { class: 'hint', text: st.closed.leads + ' leads followed' + (holmes ? ' · Holmes needed ' + holmes : '') + (st.penalty ? ' · −' + st.penalty + ' for wrong accusations' : '') + ' (see the rulebook for the lead penalty)' })
     ]));
     if (st.solution.length) b.appendChild(entryView('Holmes explains', null, st.solution));
   }

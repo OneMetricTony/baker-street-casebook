@@ -2,7 +2,7 @@
 
 Reads the case aloud with a different voice per character, lets the players talk to the people
 they have met (push to talk, local Whisper speech recognition, Claude playing the character),
-logs the leads followed, and runs the closing questions and scoring.
+tracks leads and circled letters, handles accusations, and runs the closing questions and scoring.
 
   .venv\\Scripts\\python.exe server.py            serve on 127.0.0.1:8790 (Tailscale gives it HTTPS on :8443)
 
@@ -23,6 +23,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,17 +37,14 @@ NPC_MODEL = os.environ.get("SHERLOCK_NPC_MODEL", "haiku")
 JUDGE_MODEL = os.environ.get("SHERLOCK_JUDGE_MODEL", "sonnet")
 MAX_LIVE_NPCS = 5
 EMPTY_MCP = os.path.join(HERE, "empty_mcp.json")
-
-DEFAULT_VOICES = {
-    "narrator": {"engine": "edge", "voice": "en-GB-RyanNeural", "rate": "-8%", "pitch": "-4Hz"},
-}
+NARRATOR_VOICE = {"engine": "edge", "voice": "en-GB-RyanNeural", "rate": "-8%", "pitch": "-4Hz"}
 
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-# ---------------------------------------------------------------- cases and saves
+# ---------------------------------------------------------------- cases
 
 def list_cases():
     out = []
@@ -71,8 +69,11 @@ def load_case(cid):
         c["id"] = cid
         c.setdefault("characters", {})
         c.setdefault("locations", {})
-        c["_index"] = {norm_code(k): k for k in c["locations"]}
+        c["_index"] = {}
         for k, loc in c["locations"].items():
+            if loc.get("accusation"):
+                continue        # only reachable by accusing someone
+            c["_index"][norm_code(k)] = k
             for a in loc.get("aliases", []):
                 c["_index"][norm_code(a)] = k
         _case_cache[cid] = (m, c)
@@ -80,25 +81,92 @@ def load_case(cid):
 
 
 def norm_code(s):
-    """'12 sw', '12SW', 'twelve south west'... -> '12SW'. Names are matched case-insensitively."""
+    """'12 sw', '12SW', '12 south west' -> '12SW'."""
     s = s.upper().replace("SOUTH", "S").replace("NORTH", "N").replace("EAST", "E").replace("WEST", "W")
+    s = s.replace("CENTRAL", "C").replace("CENTRE", "C")
     return re.sub(r"[^A-Z0-9]", "", s)
 
 
-def segments(text_or_list):
-    """Entry text -> [{"who": key, "text": ...}]. Plain strings are narration; inside a string,
-    a line starting with '@key:' is spoken by that character."""
-    if isinstance(text_or_list, list):
-        out = []
-        for s in text_or_list:
-            out.extend(segments(s) if isinstance(s, str) else [s])
-        return out
-    out = []
-    for para in re.split(r"\n\s*\n", text_or_list.strip()):
-        m = re.match(r"@([\w-]+):\s*(.*)", para, re.S)
-        out.append({"who": m.group(1), "text": m.group(2).strip()} if m else {"who": "narrator", "text": para.strip()})
-    return [s for s in out if s["text"]]
+QUOTE = re.compile(r'("[^"]*"|“[^”]*”)')
 
+
+def segments(text, start=0):
+    """Entry text -> [{"who", "text", "p", "kind"?}].
+    Paragraphs are separated by blank lines; "p" numbers the paragraph so the page can group pieces.
+      @key: ...     the quoted parts are spoken by that character, the rest by the narrator
+      !doc: ...     a typed document (records, ledgers), read by the narrator
+      !note: ...    a game instruction shown in red, not read aloud
+      !img: file    a picture from the case folder"""
+    out, p = [], start
+    for para in re.split(r"\n\s*\n", (text or "").strip()):
+        para = para.strip()
+        if not para:
+            continue
+        m = re.match(r"!(doc|note|img):\s*(.*)", para, re.S)
+        if m:
+            out.append({"who": "narrator", "kind": m.group(1), "text": m.group(2).strip(), "p": p})
+        else:
+            m = re.match(r"@([\w-]+):\s*(.*)", para, re.S)
+            if not m:
+                out.append({"who": "narrator", "text": para, "p": p})
+            else:
+                who, body = m.group(1), m.group(2).strip()
+                pieces = [s.strip() for s in QUOTE.split(body) if s.strip()]
+                if len(pieces) == 1 and not QUOTE.fullmatch(pieces[0]):
+                    out.append({"who": who, "text": body, "p": p})
+                else:
+                    for s in pieces:
+                        out.append({"who": who if QUOTE.fullmatch(s) else "narrator", "text": s, "p": p})
+        p += 1
+    return out
+
+
+def render_entry(case, code, opt, letters):
+    """What reading an entry shows, given the circled letters held when it was read."""
+    loc = case["locations"][code]
+    letters = set(letters)
+    segs, circles, chars = [], [], set(loc.get("characters", []))
+
+    def add(text):
+        segs.extend(segments(text, (segs[-1]["p"] + 1) if segs else 0))
+
+    def note(text):
+        add("!note: " + text)
+
+    out = {"code": code, "opt": opt, "name": loc.get("name", ""), "label": "", "counts": True, "options": []}
+    if loc.get("options") and not opt:
+        add(loc.get("text", ""))
+        if loc.get("prompt"):
+            note(loc["prompt"])
+        out["counts"] = False
+        out["options"] = [{"key": k, "label": o["label"]} for k, o in loc["options"].items()]
+    else:
+        e = loc["options"][opt] if opt else loc
+        out["label"] = e.get("label", "") if opt else ""
+        chars |= set(e.get("characters", []))
+        if e.get("gate") and e["gate"] not in letters:
+            note("You do not have a circled %s." % e["gate"])
+            add(e.get("locked", "You learn nothing useful here."))
+            chars = set()
+        else:
+            add(e.get("text", ""))
+            matched = [pt for pt in e.get("parts", []) if pt["if"] in letters]
+            for pt in matched:
+                note("Circled %s:" % pt["if"])
+                add(pt["text"])
+                chars |= set(pt.get("characters", []))
+            if e.get("parts") and not matched and e.get("if_none"):
+                add(e["if_none"])
+            for L in e.get("circle", []):
+                note("Circle the letter %s." % L)
+                circles.append(L)
+            if e.get("unlocks"):
+                note(e["unlocks_note"] if e.get("unlocks_note") else "New questions are unlocked.")
+    out.update(segments=segs, circles=circles, characters=sorted(c for c in chars if c in case["characters"]))
+    return out
+
+
+# ---------------------------------------------------------------- saves
 
 def save_path(cid):
     os.makedirs(SAVES, exist_ok=True)
@@ -107,9 +175,12 @@ def save_path(cid):
 
 def load_save(cid):
     p = save_path(cid)
-    if os.path.exists(p):
-        return json.load(open(p, encoding="utf-8"))
-    return {"visited": [], "notes": "", "talks": {}, "answers": {}, "started": time.time()}
+    s = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+    s.setdefault("visits", [{"code": c, "opt": None, "letters": [], "counts": True} for c in s.pop("visited", [])])
+    for k, v in (("letters", []), ("notes", ""), ("talks", {}), ("answers", {}), ("accusations", [])):
+        s.setdefault(k, v)
+    s.setdefault("started", time.time())
+    return s
 
 
 def write_save(cid, s):
@@ -121,25 +192,55 @@ def write_save(cid, s):
 SAVE_LOCK = threading.Lock()
 
 
+def visited_entries(case, save):
+    """Latest reading of each (entry, option), in the order first visited."""
+    seen = OrderedDict()
+    for v in save["visits"]:
+        if v["code"] in case["locations"]:
+            seen[(v["code"], v.get("opt"))] = v
+    return [render_entry(case, v["code"], v.get("opt"), v["letters"]) for v in seen.values()]
+
+
+def leads(save):
+    return sum(1 for v in save["visits"] if v.get("counts"))
+
+
+def visit(case, save, code, opt=None, counts=None):
+    """Read an entry; returns (entry, is_new_reading). Re-reading with no new letters costs nothing."""
+    entry = render_entry(case, code, opt, save["letters"])
+    for v in reversed(save["visits"]):
+        if v["code"] == code and v.get("opt") == opt:
+            if render_entry(case, code, opt, v["letters"])["segments"] == entry["segments"]:
+                return entry, False
+            break
+    save["visits"].append({"code": code, "opt": opt, "letters": list(save["letters"]), "t": time.time(),
+                           "counts": entry["counts"] if counts is None else counts})
+    save["letters"] = sorted(set(save["letters"]) | set(entry["circles"]))
+    return entry, True
+
+
 # ---------------------------------------------------------------- voices
 
 def voice_for(case, who):
     if who == "narrator":
-        return case.get("narrator_voice") or DEFAULT_VOICES["narrator"]
-    ch = case["characters"].get(who, {})
-    return ch.get("voice") or DEFAULT_VOICES["narrator"]
+        return case.get("narrator_voice") or NARRATOR_VOICE
+    return case["characters"].get(who, {}).get("voice") or case.get("narrator_voice") or NARRATOR_VOICE
 
 
 def speakable(text):
-    text = re.sub(r"[*_#`]", "", text)
-    return text.replace("&", " and ").strip()
+    text = re.sub(r"[*_#`\"“”]", "", text)
+    text = text.replace("&", " and ").replace("…", "... ").replace(" – ", ", ")
+    return re.sub(r"\b(\d+)(st|nd|rd|th)\b", r"\1\2", text).strip()
+
+
+def clip_name(case, who, text):
+    return hashlib.sha1(json.dumps([voice_for(case, who), text], sort_keys=True).encode()).hexdigest()[:20] + ".mp3"
 
 
 def render(case, who, text):
-    """Text in a character's voice -> mp3 file name in audio_cache (cached by content)."""
+    """Text in a character's voice -> mp3 in audio_cache (cached by content)."""
     v = voice_for(case, who)
-    key = hashlib.sha1(json.dumps([v, text], sort_keys=True).encode()).hexdigest()[:20]
-    name = key + ".mp3"
+    name = clip_name(case, who, text)
     out = os.path.join(AUDIO, name)
     if os.path.exists(out):
         return name
@@ -147,7 +248,7 @@ def render(case, who, text):
     tmp = out + ".part"
     if v.get("engine") == "clone":
         ref = v.get("ref")
-        ref = os.path.join(HERE, ref) if ref and not os.path.isabs(ref) else ref
+        ref = os.path.join(CASES, case["id"], ref) if ref and not os.path.isabs(ref) else ref
         body = json.dumps({"text": speakable(text), "out": tmp + ".mp3", "ref": ref}).encode()
         req = urllib.request.Request(HOUSE_VOICE, data=body, headers={"Content-Type": "application/json"})
         res = json.loads(urllib.request.urlopen(req, timeout=300).read())
@@ -164,11 +265,11 @@ def render(case, who, text):
 
 
 _inflight, _inflight_lock = {}, threading.Lock()
+RENDER_POOL = ThreadPoolExecutor(max_workers=4)
 
 
 def render_async(case, who, text):
-    v = voice_for(case, who)
-    name = hashlib.sha1(json.dumps([v, text], sort_keys=True).encode()).hexdigest()[:20] + ".mp3"
+    name = clip_name(case, who, text)
     with _inflight_lock:
         if name in _inflight or os.path.exists(os.path.join(AUDIO, name)):
             return name
@@ -194,10 +295,6 @@ def wait_audio(name, timeout=90):
     if ev:
         ev.wait(timeout)
     return f if os.path.exists(f) else None
-
-
-from concurrent.futures import ThreadPoolExecutor
-RENDER_POOL = ThreadPoolExecutor(max_workers=4)
 
 
 def sentences(text, limit=320):
@@ -300,43 +397,50 @@ def one_shot(system, prompt, model):
 
 ACTOR_RULES = """
 How to play this part:
-- You are {name} in Victorian London, 1880s, in a Sherlock Holmes mystery. Stay in character at all times.
-  Never mention being an AI, a game, cards, players or rules.
+- You are {name}, in London in the 1880s, in a Sherlock Holmes mystery. Stay in character at all times.
+  Never mention being an AI, a game, a booklet, entries, leads, letters to circle, players or rules.
 - The people talking to you are the Baker Street Irregulars, street children who work for Mr Sherlock Holmes,
-  led by Wiggins. Treat them as you would plausibly treat ragged but sharp street urchins.
+  led by Wiggins (Henry Wiggins). Treat them as you would plausibly treat ragged but sharp street urchins.
 - Your replies are read aloud by a text-to-speech voice. Speak in plain spoken sentences: no stage directions,
-  no asterisks, no emoji, no lists. Usually two to four sentences; more only if they ask for a full account.
-- What you know is ONLY what is written below under "What happened when the Irregulars met you" and
-  "About you". You may repeat, rephrase and colour those facts, show your personality, and answer small talk.
-- NEVER invent new clues, names, addresses, times, objects or events that would change the mystery. If asked
-  something you do not know, say so in character ("Couldn't tell you, lad"), or deflect as your character would.
-- Reveal what you know the way the person would: a guarded person may need coaxing; a friendly one talks freely.
-  But do not hold back forever on a fact that is written in your scene if they ask directly and politely.
-- Never give the solution to the case, never name the culprit unless your scene text itself does, and never
-  suggest which location the children should visit next unless your scene text does.
+  no asterisks, no emoji, no lists. Usually two to four sentences; more only if asked for a full account.
+- What you know is ONLY what is written below under "About you" and "What happened when the Irregulars were
+  with you". You may repeat, rephrase and colour those facts, show your personality, and make small talk.
+- NEVER invent new clues, names, addresses, dates, objects or events that could matter to the mystery. If asked
+  something you do not know, say so in character, or deflect as your character would.
+- Reveal what you know the way the person would: a guarded person may need coaxing, a friendly one talks freely.
+  But do not hold back forever a fact written in your scene if they ask directly and politely.
+- Never give the solution, never name who is guilty unless your scene text itself does, never explain what a
+  clue means unless your scene text does, and never tell the children where to go next unless your scene does.
 - Questions reach you through speech recognition and may be slightly garbled; answer the obvious intent.
+"""
+
+IRREGULAR_RULES = """
+You are one of the Irregulars yourself, talking with your mates. You were there for everything listed below.
+You can remind them what was seen and said, and react to it with feeling, but do not make the deductions for
+them: if they ask what it all means or who did it, turn it back with a question or a hunch so vague it gives
+nothing away. Never mention places or facts that are not in the scenes below.
 """
 
 
 class Cast:
     def __init__(self):
-        self.live = OrderedDict()   # (case, char, knowledge hash) -> Actor
+        self.live = OrderedDict()   # (case, char, prompt hash) -> Actor
         self.lock = threading.Lock()
 
     def system_for(self, case, key, save):
         ch = case["characters"][key]
         scenes = []
-        for code in save["visited"]:
-            loc = case["locations"].get(code)
-            if loc and key in loc.get("characters", []):
-                text = "\n\n".join(("%s: %s" % (case["characters"].get(s["who"], {}).get("name", s["who"]), s["text"])
-                                    if s["who"] != "narrator" else s["text"]) for s in segments(loc["text"]))
-                scenes.append("[At %s, %s]\n%s" % (code, loc.get("name", ""), text))
-        extra = ch.get("knowledge", "")
-        prompt = ("You are %s. %s\n\nAbout you:\n%s\n%s\n\nWhat happened when the Irregulars met you:\n%s\n"
-                  % (ch["name"], ch.get("role", ""), ch.get("personality", ""), extra,
-                     "\n\n".join(scenes) or "(They have only just met you; you know nothing of the case.)"))
-        return prompt + ACTOR_RULES.format(name=ch["name"]) + case.get("actor_notes", "")
+        if ch.get("everywhere") or key in case.get("intro_characters", []):
+            scenes.append("[The case begins]\n" + scene_text(case, segments(case.get("intro", ""))))
+        for e in visited_entries(case, save):
+            if ch.get("everywhere") or key in e["characters"]:
+                title = "%s %s%s" % (e["code"], e["name"], (" - " + e["label"]) if e["label"] else "")
+                scenes.append("[%s]\n%s" % (title, scene_text(case, e["segments"])))
+        prompt = ("You are %s. %s\n\nAbout you:\n%s\n%s\n\nWhat happened when the Irregulars were with you:\n%s\n"
+                  % (ch["name"], ch.get("role", ""), ch.get("personality", ""), ch.get("knowledge", ""),
+                     "\n\n".join(scenes) or "(They have only just met you.)"))
+        rules = ACTOR_RULES.format(name=ch["name"]) + (IRREGULAR_RULES if ch.get("everywhere") else "")
+        return prompt + rules + case.get("actor_notes", "")
 
     def talk(self, case, key, save, said):
         system = self.system_for(case, key, save)
@@ -354,25 +458,47 @@ class Cast:
                 self.live.popitem(last=False)[1].stop()
         msg = said
         if fresh and history:
-            recap = "\n".join("%s: %s" % ("Irregulars" if h["from"] == "you" else case["characters"][key]["name"], h["text"])
-                              for h in history[-12:])
+            name = case["characters"][key]["name"]
+            recap = "\n".join("%s: %s" % ("Irregulars" if h["from"] == "you" else name, h["text"]) for h in history[-12:])
             msg = "(The conversation so far:\n%s\n)\n\nIrregulars: %s" % (recap, said)
         return actor.ask(msg)
 
 
+def scene_text(case, segs):
+    out, last_p = [], None
+    for s in segs:
+        if s.get("kind") in ("note", "img"):
+            continue
+        text = s["text"]
+        if s["who"] != "narrator":
+            text = "%s: %s" % (case["characters"].get(s["who"], {}).get("name", s["who"]), text)
+        out.append(("\n" if last_p is not None and s["p"] != last_p else " ") + text)
+        last_p = s["p"]
+    return "".join(out).strip()
+
+
 CAST = Cast()
 
-
 TITLES = {"mr", "mrs", "miss", "dr", "sir", "lady", "lord", "the", "inspector", "constable", "sergeant", "signor",
-          "madame", "captain", "colonel", "professor", "reverend", "father", "old", "young"}
+          "madame", "captain", "colonel", "professor", "reverend", "father", "sister", "old", "young"}
+
+
+def met_characters(case, save):
+    met = [k for k, ch in case["characters"].items() if ch.get("always")]
+    for k in case.get("intro_characters", []):
+        if k not in met and case["characters"].get(k, {}).get("talk", True):
+            met.append(k)
+    for e in visited_entries(case, save):
+        for k in e["characters"]:
+            if k not in met and case["characters"][k].get("talk", True):
+                met.append(k)
+    return met
 
 
 def route(case, save, said, current):
-    """Pick who is being spoken to: a name or alias at the start of what was said wins, else the selected one."""
-    met = met_characters(case, save)
-    head = said.lower()[:60]
-    best = None
-    for key in met:
+    """Pick who is being spoken to: a name at the start of what was said wins, else the selected one."""
+    head, best = said.lower()[:60], None
+    for key in met_characters(case, save):
         ch = case["characters"][key]
         words = [w for w in re.findall(r"[a-z']+", ch["name"].lower()) if len(w) > 2 and w not in TITLES]
         for n in [ch["name"]] + ch.get("aliases", []) + words:
@@ -382,49 +508,43 @@ def route(case, save, said, current):
     return best[1] if best else current
 
 
-def met_characters(case, save):
-    met = []
-    for code in save["visited"]:
-        for k in case["locations"].get(code, {}).get("characters", []):
-            if k in case["characters"] and k not in met:
-                met.append(k)
-    for k, ch in case["characters"].items():
-        if ch.get("always") and k not in met:
-            met.append(k)
-    return met
-
-
 # ---------------------------------------------------------------- API
 
+def unlocked_parts(case, save):
+    seen = {v["code"] for v in save["visits"]}
+    return [p for p, rule in case.get("question_parts", {}).items() if not rule.get("unlock") or rule["unlock"] in seen]
+
+
 def public_case(case, save):
-    """What the browser may see: no unvisited entries, no answers, no solution."""
-    chars = {k: {kk: ch.get(kk) for kk in ("name", "role", "portrait", "color")}
-             for k, ch in case["characters"].items()}
-    visited = [{"code": c, "name": case["locations"][c].get("name", ""),
-                "segments": segments(case["locations"][c]["text"]),
-                "characters": case["locations"][c].get("characters", [])}
-               for c in save["visited"] if c in case["locations"]]
+    """What the browser may see: no unread entries, no answers, no solution."""
+    chars = {k: {kk: ch.get(kk) for kk in ("name", "role", "portrait", "color")} for k, ch in case["characters"].items()}
     closed = save.get("closed")
+    parts = unlocked_parts(case, save)
+    qs = [{"i": i, "q": q["q"], "points": q.get("points", 0), "part": q.get("part", "")}
+          for i, q in enumerate(case.get("questions", [])) if not q.get("part") or q.get("part") in parts]
     return {
         "id": case["id"], "title": case.get("title"), "subtitle": case.get("subtitle", ""),
-        "intro": segments(case.get("intro", "")), "characters": chars, "visited": visited,
+        "intro": segments(case.get("intro", "")), "characters": chars, "visited": visited_entries(case, save),
+        "leads": leads(save), "letters": save["letters"], "accusations": save["accusations"],
+        "penalty": 10 * sum(1 for a in save["accusations"] if not a["ok"]),
         "met": met_characters(case, save), "notes": save.get("notes", ""), "talks": save.get("talks", {}),
-        "directory": case.get("directory", []), "questions": [{"q": q["q"], "points": q.get("points", 0)}
-                                                            for q in case.get("questions", [])],
-        "answers": save.get("answers", {}), "closed": closed,
+        "directory": case.get("directory", []), "questions": qs, "questions_note": case.get("questions_note", ""),
+        "accuse_rule": case.get("accuse_rule", ""), "answers": save.get("answers", {}), "closed": closed,
         "solution": segments(case.get("solution", "")) if closed else [],
-        "official": [{"answer": q.get("answer", ""), "points": q.get("points", 0)} for q in case.get("questions", [])]
-        if closed else [],
+        "official": {str(q["i"]): case["questions"][q["i"]].get("answer", "") for q in qs} if closed else {},
         "holmes_leads": case.get("holmes_leads") if closed else None,
         "map_url": case.get("map_url", ""),
     }
 
 
+def letter_value(ch):
+    return ord(ch.lower()) - 96
+
+
 def api(path, body, raw=None):
     if path == "/cases":
         return {"cases": list_cases()}
-    cid = body.get("case") or ""
-    case = load_case(cid)
+    case = load_case(body.get("case") or "")
     with SAVE_LOCK:
         save = load_save(case["id"])
     if path == "/state":
@@ -432,13 +552,40 @@ def api(path, body, raw=None):
     if path == "/visit":
         code = case["_index"].get(norm_code(body.get("code", "")))
         if not code:
-            return {"error": "Nothing at %s. Check the directory or the map for the right number." % body.get("code", "")}
+            return {"error": "There is no entry for %s in this case: nothing of interest there, and no lead spent."
+                    % body.get("code", "").upper()}
+        opt = body.get("opt") or None
+        if opt and opt not in case["locations"][code].get("options", {}):
+            opt = None
         with SAVE_LOCK:
             save = load_save(case["id"])
-            if code not in save["visited"]:
-                save["visited"].append(code)
-                write_save(case["id"], save)
-        return {"code": code, "state": public_case(case, save)}
+            entry, new = visit(case, save, code, opt)
+            write_save(case["id"], save)
+        return {"code": code, "opt": opt, "new": new, "state": public_case(case, save)}
+    if path == "/accuse":
+        rule = case.get("accusation") or {}
+        area = rule.get("area", "SE")
+        raw_in = (body.get("name") or "").strip()
+        if re.fullmatch(r"\d+", raw_in):
+            n, how = int(raw_in), raw_in
+        else:
+            words = [w for w in re.findall(r"[A-Za-z]+", raw_in) if w.lower() not in TITLES]
+            if not words or len(words[0]) < 2:
+                return {"error": "Say the person's first name."}
+            a, b = words[0][-2:].upper()
+            n = letter_value(a) * letter_value(b)
+            how = "%s: %s = %d, %s = %d, %d x %d = %d" % (words[0], a, letter_value(a), b, letter_value(b),
+                                                       letter_value(a), letter_value(b), n)
+        code = "%d%s" % (n, area)
+        loc = case["locations"].get(code)
+        ok = bool(loc and loc.get("accusation"))
+        with SAVE_LOCK:
+            save = load_save(case["id"])
+            save["accusations"].append({"name": raw_in, "code": code, "ok": ok, "how": how})
+            if ok:
+                visit(case, save, code, None, counts=False)
+            write_save(case["id"], save)
+        return {"ok": ok, "code": code, "how": how, "state": public_case(case, save)}
     if path == "/notes":
         with SAVE_LOCK:
             save = load_save(case["id"])
@@ -446,18 +593,16 @@ def api(path, body, raw=None):
             write_save(case["id"], save)
         return {"ok": True}
     if path == "/speak":
-        # one segment's audio: {"who": key, "text": ...} -> list of clip names, one per sentence group
         who = body.get("who", "narrator")
         if who != "narrator" and who not in case["characters"]:
             who = "narrator"
-        # names are known up front; rendering runs in the background and GET /audio waits for each file
         return {"clips": [render_async(case, who, s) for s in sentences(body.get("text", ""))]}
     if path == "/talk":
         said = (body.get("text") or "").strip()
         heard = None
         if raw is not None:
             names = ", ".join(case["characters"][k]["name"] for k in met_characters(case, save))
-            heard = said = EARS.hear(raw, "Victorian London. Wiggins, Sherlock Holmes. " + names)
+            heard = said = EARS.hear(raw, "London, 1887. Wiggins, Simpson, Tinker, Sherlock Holmes. " + names)
             log("heard:", said)
         if not said:
             return {"error": "I did not catch any words.", "heard": heard}
@@ -477,7 +622,7 @@ def api(path, body, raw=None):
         heard = None
         text = body.get("text", "")
         if raw is not None:
-            heard = text = EARS.hear(raw, "Victorian London.")
+            heard = text = EARS.hear(raw, "London, 1887.")
         with SAVE_LOCK:
             save = load_save(case["id"])
             save["answers"][str(body.get("i"))] = text
@@ -486,7 +631,7 @@ def api(path, body, raw=None):
     if path == "/close":
         with SAVE_LOCK:
             save = load_save(case["id"])
-            save["closed"] = {"time": time.time(), "leads": len(save["visited"]), "marks": judge(case, save)}
+            save["closed"] = {"time": time.time(), "leads": leads(save), "marks": judge(case, save)}
             write_save(case["id"], save)
         return public_case(case, save)
     if path == "/reset":
@@ -498,24 +643,24 @@ def api(path, body, raw=None):
 
 
 def judge(case, save):
-    qs = case.get("questions", [])
+    qs = [(i, q) for i, q in enumerate(case.get("questions", []))
+          if not q.get("part") or q["part"] in unlocked_parts(case, save)]
     if not qs:
-        return []
-    lines = []
-    for i, q in enumerate(qs):
-        lines.append("Q%d (%s pts): %s\nOfficial answer: %s\nPlayers answered: %s\n"
-                     % (i + 1, q.get("points", 0), q["q"], q.get("answer", ""), save["answers"].get(str(i), "") or "(blank)"))
+        return {}
+    lines = ["Q%d (%s pts): %s\nOfficial answer: %s\nPlayers answered: %s\n"
+             % (i, q.get("points", 0), q["q"], q.get("answer", ""), save["answers"].get(str(i), "") or "(blank)")
+             for i, q in qs]
     system = ("You mark answers in a detective board game. For each question decide if the players' answer matches "
               "the official answer in substance (spelling, wording and speech-recognition errors do not matter; a "
               "vague or partly right answer earns nothing unless it names the key fact). Reply with JSON only: "
-              "[{\"q\":1,\"correct\":true,\"why\":\"short reason\"}, ...]")
+              "[{\"q\":<number>,\"correct\":true,\"why\":\"short reason\"}, ...]")
     try:
         out = one_shot(system, "\n".join(lines), JUDGE_MODEL)
         marks = json.loads(re.search(r"\[.*\]", out, re.S).group(0))
-        return [{"correct": bool(m.get("correct")), "why": m.get("why", "")} for m in marks][:len(qs)]
+        return {str(m["q"]): {"correct": bool(m.get("correct")), "why": m.get("why", "")} for m in marks}
     except Exception as e:
         log("judge failed:", e)
-        return [{"correct": None, "why": "Mark this one yourselves."} for _ in qs]
+        return {str(i): {"correct": None, "why": "Mark this one yourselves."} for i, _ in qs}
 
 
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png",
@@ -533,13 +678,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        path = urllib.parse.unquote(self.path.split("?")[0])
         if path.startswith("/audio/"):
             f = wait_audio(os.path.basename(path))
             if f:
                 return self._send(200, open(f, "rb").read(), "audio/mpeg", "max-age=86400")
             return self._send(404, b"")
-        if path.startswith("/case-files/"):   # portraits and maps inside a case folder
+        if path.startswith("/case-files/"):   # pictures inside a case folder
             rel = os.path.normpath(path[len("/case-files/"):]).replace("\\", "/")
             f = os.path.join(CASES, rel)
             if ".." not in rel and os.path.isfile(f) and os.path.splitext(f)[1].lower() in (".png", ".jpg", ".webp", ".svg"):
@@ -556,8 +701,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             if path.startswith("/api/voice/"):     # recorded speech; parameters in the query string
-                body = dict(urllib.parse.parse_qsl(query))
-                out = api("/" + path[len("/api/voice/"):], body, raw)
+                out = api("/" + path[len("/api/voice/"):], dict(urllib.parse.parse_qsl(query)), raw)
             else:
                 out = api(path[len("/api"):], json.loads(raw or b"{}"))
         except Exception as e:

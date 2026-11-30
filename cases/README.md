@@ -35,3 +35,20 @@ by that character in their voice; every other paragraph is the narrator.
   en-GB-MaisieNeural (a child), en-IE-ConnorNeural, en-IE-EmilyNeural. Rate and pitch make one voice into several people.
 - Cloned voice through the house voice service (Chatterbox, GPU): `{"engine": "clone", "ref": "voices/holmes.wav"}`
   with a 10 to 20 second clean recording of the voice to copy. The house voice service must be running.
+
+## Booklet rules (circled letters, choices, accusations)
+
+Extra paragraph markers: `!doc:` typed record (shown on paper, read aloud), `!note:` red instruction (not read),
+`!img: file.jpg` a picture from the case folder.
+
+Entry fields:
+- `gate: "Y"` + `locked: "..."`: without a circled Y only the locked text is shown (it still costs a lead).
+- `circle: ["T"]`: reading the entry circles T. Letters are tracked per save and shown as red badges.
+- `parts: [{"if": "X", "text": ...}]` + `if_none`: sections shown only for letters you hold ("and/or" rules).
+- `options: {key: {label, text, ...}}` + `prompt`: entries where each choice is its own lead (each option can
+  have its own gate, circle and parts).
+- `accusation: true`: reachable only through Accuse (case `accusation: {"area": "SE"}`: last two letters of the
+  first name, A=1..Z=26, multiplied). Wrong accusations cost 10 points.
+- `unlocks`: reading it unlocks a question part (`question_parts: {"1": {"unlock": "112SE"}}`).
+
+Reading an entry again costs nothing unless you have gained a letter that changes it.
