@@ -12,3 +12,5 @@ cases/*
 _dir/
 _patch/
 _shots/
+models/
+rooms/

@@ -215,7 +215,7 @@
     $('player').hidden = false;
     var pending = items.map(function () { return null; });
     function fetchClips(i) {
-      if (i < items.length && !pending[i]) pending[i] = post('/speak', { case: S.caseId, who: items[i].who, text: items[i].text }).then(function (j) { return j.clips; }, function (e) { toast('Voice failed: ' + e.message); return []; });
+      if (i < items.length && !pending[i]) pending[i] = post('/speak', { case: S.caseId, who: items[i].who, text: items[i].text, no_children: !!SET.noKids }).then(function (j) { return j.clips; }, function (e) { toast('Voice failed: ' + e.message); return []; });
       return pending[i];
     }
     fetchClips(0); fetchClips(1);
@@ -243,7 +243,7 @@
     $('player').hidden = false;
     showPlayer('Preparing', 'for ' + OUT_NAMES[spk] + '…');
     try {
-      await post('/cast', { case: S.caseId, speaker: spk, rate: SET.rate, items: items.map(function (x) { return { who: x.who, text: x.text }; }) });
+      await post('/cast', { case: S.caseId, speaker: spk, rate: SET.rate, no_children: !!SET.noKids, items: items.map(function (x) { return { who: x.who, text: x.text }; }) });
     } catch (e) { if (tok === reader.token) { $('player').hidden = true; toast('Speaker: ' + e.message, 6000); } return; }
     if (tok !== reader.token) { post('/cast_stop', { case: S.caseId, speaker: spk }).catch(function () {}); return; }
     reader.casting = spk;
@@ -291,6 +291,12 @@
     var rate = el('input', { type: 'range', min: '0.6', max: '1.6', step: '0.05', value: String(SET.rate) });
     rate.oninput = function () { SET.rate = parseFloat(rate.value); rl.textContent = 'Speech speed: ' + SET.rate.toFixed(2) + '×'; audio.playbackRate = SET.rate; keepSet(); };
     body.appendChild(rl); body.appendChild(rate);
+    body.appendChild(el('div', { class: 'label', text: "Children's voices" }));
+    var kids = el('div', { class: 'segs' });
+    [[false, 'On'], [true, 'Off (narrator reads)']].forEach(function (o) {
+      kids.appendChild(el('button', { class: 'btn' + (!!SET.noKids === o[0] ? ' primary' : ''), text: o[1], onclick: function () { SET.noKids = o[0]; keepSet(); bg.remove(); settingsWindow(); } }));
+    });
+    body.appendChild(kids);
     if (SET.out !== 'phone') {
       var vl = el('div', { class: 'label', text: 'Speaker volume' });
       var vol = el('input', { type: 'range', min: '0', max: '100', step: '5', value: '50' });
@@ -377,11 +383,10 @@
         var d0 = el('div', { class: 'seg doc', text: s.text }); box.appendChild(d0);
         var i0 = items.length;
         items.push({ who: 'narrator', text: s.text, el: d0 });
-        d0.onclick = function () { prime(); speak(items.slice(i0)); }; cur = null; return;
+        cur = null; return;   // no tap-to-play: iOS fires a click when a scroll ends on a paragraph
       }
       if (!cur || s.p !== curP) {
         cur = el('div', { class: 'seg' }); curP = s.p; box.appendChild(cur);
-        (function (d, i) { d.onclick = function () { prime(); speak(items.slice(i)); }; })(cur, items.length);
       }
       if (s.who !== 'narrator') {
         cur.classList.add('said'); cur.style.borderLeftColor = colorOf(s.who);
@@ -605,7 +610,7 @@
     function bubble(from, text) {
       var mine = from === 'you';
       var d = el('div', { class: 'bub ' + (mine ? 'you' : 'them') }, [el('span', { class: 't', text: mine ? 'The Irregulars' : charOf(from).name }), text]);
-      if (!mine) { d.style.borderColor = colorOf(from); d.onclick = function () { prime(); speak([{ who: from, text: text }]); }; }
+      if (!mine) { d.style.borderColor = colorOf(from); }
       chat.appendChild(d);
       return d;
     }
@@ -682,16 +687,17 @@
     }
     var marks = st.closed.marks || {}, total = 0, got = 0, right = 0;
     st.questions.forEach(function (q) {
-      total += q.points; var m = marks[q.i] || {}; if (m.correct) { got += q.points; right++; }
+      total += q.points; var m = marks[q.i] || {}; var aw = typeof m.points === 'number' ? m.points : (m.correct ? q.points : 0); got += aw; if (m.correct) right++;
       b.appendChild(el('div', { class: 'q' }, [
         el('div', { class: 'qq', text: q.q }),
         el('div', null, ['You said: ', el('i', { text: st.answers[q.i] || '(blank)' })]),
         el('div', null, ['Answer: ', el('b', { text: st.official[q.i] || '' })]),
-        el('div', { class: 'mark ' + (m.correct ? 'ok' : m.correct === false ? 'no' : ''), text: (m.correct ? '✓ ' + (q.points ? q.points + ' pts ' : '') + '— ' : m.correct === false ? '✗ 0 pts — ' : '? ') + (m.why || '') })
+        el('div', { class: 'mark ' + (m.correct ? 'ok' : m.correct === false ? 'no' : ''), text: (aw > 0 ? (m.correct ? '✓ ' : '½ ') + aw + ' pts — ' : m.correct === false || typeof m.points === 'number' ? '✗ 0 pts — ' : '? ') + (m.why || ''), 'data-c': m.correct })
       ]));
     });
     var holmes = st.holmes_leads, leads = st.closed.leads, pen = st.penalty || 0;
-    var diff = holmes ? (holmes - leads) * 5 : 0;           // rulebook: +5 per lead fewer than Holmes, -5 per extra lead
+    var sc = st.scoring || { under: 5, over: 5 };
+    var diff = holmes ? (holmes - leads) * (holmes > leads ? sc.under : sc.over) : 0;   // rulebook: +5 per lead fewer than Holmes, -5 per extra lead (per case)
     var final = got - pen + diff;
     var verdict = final >= 100 ? 'You are one of the very few to have surpassed the master in his field. Maybe tales of your investigative feats will be passed on to the generations to come…'
       : final >= 70 ? 'Congratulations! Only Sherlock Holmes could find fault with your performance, but you have proven yourself an excellent investigator!'

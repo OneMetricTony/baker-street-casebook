@@ -143,6 +143,8 @@ def render_entry(case, code, opt, letters):
     else:
         e = loc["options"][opt] if opt else loc
         out["label"] = e.get("label", "") if opt else ""
+        if opt and e.get("free"):
+            out["counts"] = False       # an option marked free is not a lead
         chars |= set(e.get("characters", []))
         if e.get("gate") and e["gate"] not in letters:
             note("You do not have a circled %s." % e["gate"])
@@ -163,6 +165,28 @@ def render_entry(case, code, opt, letters):
             if e.get("unlocks"):
                 note(e["unlocks_note"] if e.get("unlocks_note") else "New questions are unlocked.")
     out.update(segments=segs, circles=circles, characters=sorted(c for c in chars if c in case["characters"]))
+    # fact bullets (case["facts"]): the entry's own key, plus a key per circled-letter part that was matched
+    base = code + ("|" + opt if opt else "")
+    keys = []
+    if not (loc.get("options") and not opt):
+        e = loc["options"][opt] if opt else loc
+        if not (e.get("gate") and e["gate"] not in letters):
+            keys = [base] + [base + "+" + pt["if"] for pt in e.get("parts", []) if pt["if"] in letters]
+    else:
+        keys = [base]
+    out["facts"] = [f for k in keys for f in case_facts(case, k)]
+    out["fact_keys"] = [k for k in keys if case_facts(case, k)]
+    return out
+
+
+def case_facts(case, key):
+    """case["facts"][key] -> [{"t", "who"}] (plain strings are allowed too)."""
+    out = []
+    for f in (case.get("facts") or {}).get(key, []) or []:
+        if isinstance(f, str):
+            f = {"t": f}
+        if isinstance(f, dict) and f.get("t"):
+            out.append({"t": f["t"], "who": list(f.get("who") or [])})
     return out
 
 
@@ -263,7 +287,12 @@ def visited_entries(case, save):
     for v in save["visits"]:
         if v["code"] in case["locations"]:
             seen[(v["code"], v.get("opt"))] = v
-    return [render_entry(case, v["code"], v.get("opt"), v["letters"]) for v in seen.values()]
+    out = []
+    for v in seen.values():
+        e = render_entry(case, v["code"], v.get("opt"), v["letters"])
+        e["by"], e["t"] = v.get("by"), v.get("t")
+        out.append(e)
+    return out
 
 
 def leads(save, case=None):
@@ -272,7 +301,7 @@ def leads(save, case=None):
     return sum(1 for v in save["visits"] if v.get("counts") and norm_code(v["code"]) not in free)
 
 
-def visit(case, save, code, opt=None, counts=None):
+def visit(case, save, code, opt=None, counts=None, by=None):
     """Read an entry; returns (entry, is_new_reading). Re-reading with no new letters costs nothing."""
     entry = render_entry(case, code, opt, save["letters"])
     for v in reversed(save["visits"]):
@@ -281,7 +310,7 @@ def visit(case, save, code, opt=None, counts=None):
                 return entry, False
             break
     save["visits"].append({"code": code, "opt": opt, "letters": list(save["letters"]), "t": time.time(),
-                           "counts": entry["counts"] if counts is None else counts})
+                           "counts": entry["counts"] if counts is None else counts, "by": by})
     save["letters"] = sorted(set(save["letters"]) | set(entry["circles"]))
     return entry, True
 
@@ -297,6 +326,7 @@ def voice_for(case, who):
 def speakable(text):
     text = re.sub(r"[*_#`\"“”]", "", text)
     text = text.replace("&", " and ").replace("…", "... ").replace(" – ", ", ")
+    text = re.sub(r"\b[tT]['’] (?=\w)", lambda m: "th' " if m.group(0)[0] == "t" else "Th' ", text)  # northern "t' way"
     return re.sub(r"\b(\d+)(st|nd|rd|th)\b", r"\1\2", text).strip()
 
 
@@ -334,6 +364,10 @@ def _render(case, who, text):
         if res.get("error"):
             raise RuntimeError("house voice: " + res["error"])
         os.replace(tmp + ".mp3", out)
+    elif v.get("engine") == "kokoro":
+        import kokoro_tts
+        kokoro_tts.synth(speakable(text), v["voice"], v.get("speed", 1.0), tmp)
+        os.replace(tmp, out)
     else:
         import edge_tts
         comm = edge_tts.Communicate(speakable(text), v.get("voice", "en-GB-RyanNeural"),
@@ -594,9 +628,123 @@ def unlocked_parts(case, save):
     return [p for p, rule in case.get("question_parts", {}).items() if not rule.get("unlock") or rule["unlock"] in seen]
 
 
+# ---------------------------------------------------------------- playing together (several phones, one save)
+
+PRESENCE = {}           # case id -> {player name: {"color", "seen", "first"}}   (memory only)
+CAST_NOW = {}           # speaker key -> {"case", "by", "label", "t"}           (who started the speaker)
+ONLINE_SECS = 15
+
+
+def player_name(body):
+    return re.sub(r"\s+", " ", str(body.get("by") or "")).strip()[:24] or None
+
+
+def note_player(save, body):
+    """Remember a player (name + colour) in the save, in the order they first acted."""
+    name = player_name(body)
+    if not name:
+        return None
+    players = save.setdefault("players", [])
+    for p in players:
+        if p["name"] == name:
+            if body.get("color"):
+                p["color"] = str(body["color"])[:16]
+            return name
+    players.append({"name": name, "color": str(body.get("color") or "")[:16]})
+    return name
+
+
+def log_action(save, who, what, **kw):
+    save.setdefault("log", []).append(dict(kw, who=who, what=what, t=time.time()))
+    del save["log"][:-200]
+
+
+def seen(cid, body):
+    name = player_name(body)
+    if not name:
+        return
+    now = time.time()
+    p = PRESENCE.setdefault(cid, {}).setdefault(name, {"first": now})
+    p["seen"] = now
+    if body.get("color"):
+        p["color"] = str(body["color"])[:16]
+
+
+def online(cid):
+    now = time.time()
+    ps = PRESENCE.get(cid, {})
+    return [{"name": n, "color": p.get("color", "")} for n, p in sorted(ps.items(), key=lambda kv: kv[1]["first"])
+            if now - p.get("seen", 0) < ONLINE_SECS]
+
+
+def next_lead(cid, save, after):
+    """The next online player after `after` (advisory turn order: the casebook passes round the table)."""
+    names = [p["name"] for p in online(cid)]
+    order = [p["name"] for p in save.get("players", []) if p["name"] in names]
+    order += [n for n in names if n not in order]
+    if not order:
+        return after
+    if after not in order:
+        return order[0]
+    return order[(order.index(after) + 1) % len(order)]
+
+
+def cast_now(cid):
+    out = []
+    for k, c in CAST_NOW.items():
+        if c.get("case") == cid and time.time() - c["t"] < 1800:
+            out.append(dict(c, speaker=k, speaker_name=SPEAKERS[k][3]))
+    return out
+
+
+MAP_FILE = os.path.join(CASES, "_map_hotspots.json")
+_map_cache = [None, {}]
+
+
+def map_hotspots():
+    """cases/_map_hotspots.json (block positions on the board map), re-read when it changes; {} if absent."""
+    if not os.path.exists(MAP_FILE):
+        return {}
+    m = os.path.getmtime(MAP_FILE)
+    if m != _map_cache[0]:
+        try:
+            data = json.load(open(MAP_FILE, encoding="utf-8"))
+        except ValueError:
+            return _map_cache[1]        # half-written: keep the last good copy
+        _map_cache[:] = [m, data]
+    return _map_cache[1]
+
+
+def people_facts(case, save, met, visited):
+    """For each person met: the fact bullets (from the intro and visited entries only) that involve them."""
+    pools = [("intro", "", case_facts(case, "intro"))] + [
+        (e["code"], e.get("name", ""), e.get("facts", [])) for e in visited]
+    out = {}
+    for k in met:
+        lst = []
+        for code, name, facts in pools:
+            for f in facts:
+                if k in f.get("who", []) and not any(x["t"] == f["t"] for x in lst):
+                    lst.append({"t": f["t"], "code": code, "name": name})
+        out[k] = lst
+    return out
+
+
 def public_case(case, save):
     """What the browser may see: no unread entries, no answers, no solution."""
-    chars = {k: {kk: ch.get(kk) for kk in ("name", "role", "portrait", "color")} for k, ch in case["characters"].items()}
+    out = _public_case(case, save)
+    out["intro_facts"] = case_facts(case, "intro")
+    out["people_facts"] = people_facts(case, save, out["met"], out["visited"])
+    out["log"] = save.get("log", [])[-50:]
+    out["players"] = save.get("players", [])
+    out["turn"] = save.get("turn")
+    out["answer_by"] = save.get("answer_by", {})
+    out["notes_by"] = save.get("notes_by")
+    return out
+
+
+def _public_case(case, save):
+    chars = {k: {kk: ch.get(kk) for kk in ("name", "role", "portrait", "color", "child")} for k, ch in case["characters"].items()}
     closed = save.get("closed")
     parts = unlocked_parts(case, save)
     qs = [{"i": i, "q": q["q"], "points": q.get("points", 0), "part": q.get("part", "")}
@@ -612,6 +760,7 @@ def public_case(case, save):
         "solution": segments(case.get("solution", "")) if closed else [],
         "official": {str(q["i"]): case["questions"][q["i"]].get("answer", "") for q in qs} if closed else {},
         "holmes_leads": case.get("holmes_leads") if closed else None,
+        "scoring": dict({"under": 5, "over": 5}, **(case.get("scoring") or {})),
         "map_url": (case["id"] + "/" + case["map_url"]) if case.get("map_url") else ("_map.jpg" if os.path.exists(os.path.join(CASES, "_map.jpg")) else ""),
         "newspaper": segments(case.get("newspaper", "")), "newspaper_title": case.get("newspaper_title", "Newspaper"),
     }
@@ -696,6 +845,12 @@ class Caster:
     def volume(self, v):
         self._cc().set_volume(max(0.0, min(1.0, float(v))))
 
+    def pause(self):
+        self._cc().media_controller.pause()
+
+    def resume(self):
+        self._cc().media_controller.play()
+
 
 CASTERS = {k: Caster(k) for k in SPEAKERS}
 
@@ -728,6 +883,264 @@ def mix(case, items, rate=1.0):
     return out
 
 
+# ---------------------------------------------------------------- children's voices off, and the shared room speaker
+
+def flag(v):
+    return v is True or str(v).lower() in ("1", "true", "yes", "on")
+
+
+def voice_who(case, who, no_children=False):
+    """Who actually speaks: unknown keys and (when children's voices are off) children are read by the narrator."""
+    if who != "narrator" and who not in case["characters"]:
+        return "narrator"
+    if no_children and who != "narrator" and case["characters"][who].get("child"):
+        return "narrator"
+    return who
+
+
+def adult_items(case, items, no_children):
+    return [dict(it, who=voice_who(case, it.get("who", "narrator"), no_children)) for it in items]
+
+
+_durs = {}
+
+
+def clip_seconds(path):
+    if path not in _durs:
+        try:
+            out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                                 capture_output=True, text=True, timeout=20).stdout.strip()
+            _durs[path] = float(out)
+        except Exception:
+            _durs[path] = os.path.getsize(path) * 8 / 48000.0
+    return _durs[path]
+
+
+def room_mix(case, items, rate, no_children):
+    """mix() plus a timeline of sentences (start second, who, text) so phones can highlight what is being said."""
+    rate = max(0.5, min(2.0, float(rate or 1)))
+    items = adult_items(case, items, no_children)
+    path = mix(case, items, rate)
+    marks, t = [], 0.3
+    for it in items:
+        for s in sentences(it.get("text", "")):
+            marks.append({"t": round(t, 2), "who": it["who"], "text": s})
+            t += (clip_seconds(os.path.join(AUDIO, render(case, it["who"], s))) + 0.25) / rate
+    return path, marks, round(t + 1.2 / rate, 2)
+
+
+ROOMS_DIR = os.path.join(HERE, "rooms")
+ROOM_DEFAULTS = {"speaker": "bedroom", "rate": 1.0, "volume": None, "no_children": False}
+
+
+class Room:
+    """One shared speaker player per game: a queue that the laptop mixes and casts item by item, advancing when the
+    Nest goes idle, so it carries on with every phone locked. Any phone can pause, skip, stop or replay."""
+
+    def __init__(self, cid):
+        self.cid, self.cv = cid, threading.Condition()
+        self.st = {"settings": dict(ROOM_DEFAULTS), "queue": [], "current": None, "last": None, "event": None, "ver": 0}
+        try:
+            old = json.load(open(self.path(), encoding="utf-8"))
+            self.st["settings"].update(old.get("settings", {}))
+            self.st["queue"] = old.get("queue", [])
+            self.st["last"] = old.get("last")
+        except Exception:
+            pass
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def path(self):
+        os.makedirs(ROOMS_DIR, exist_ok=True)
+        return os.path.join(ROOMS_DIR, re.sub(r"[^\w-]", "", self.cid) + ".json")
+
+    def changed(self, what=None, by=None, text=None):
+        """Call with the lock held."""
+        self.st["ver"] += 1
+        if what:
+            self.st["event"] = {"what": what, "by": by, "text": text or "", "t": time.time(), "ver": self.st["ver"]}
+        keep = {k: self.st[k] for k in ("settings", "queue", "last")}
+        try:
+            tmp = self.path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(keep, f, ensure_ascii=False)
+            os.replace(tmp, self.path())
+        except OSError as e:
+            log("room save:", e)
+        self.cv.notify_all()
+
+    def public(self):
+        with self.cv:
+            st = json.loads(json.dumps(self.st))
+        cur = st.get("current")
+        if cur:
+            now = time.time()
+            if cur.get("status") in ("playing", "paused") and cur.get("started"):
+                end = cur["paused_at"] if cur.get("status") == "paused" and cur.get("paused_at") else now
+                cur["pos"] = round(max(0.0, end - cur["started"] - cur.get("paused_total", 0)), 2)
+            cur.pop("items", None)
+        for q in st["queue"]:
+            q.pop("items", None)
+        if st.get("last"):
+            st["last"].pop("items", None)
+            st["last"].pop("marks", None)
+        st["speaker_name"] = SPEAKERS.get(st["settings"].get("speaker"), ("", "", "", ""))[3]
+        return st
+
+    def item(self, body, by):
+        items = [{"who": str(i.get("who") or "narrator"), "text": str(i.get("text") or "")} for i in body.get("items", []) if i.get("text")]
+        if not items:
+            raise RuntimeError("nothing to read")
+        text = " ".join(i["text"] for i in items)
+        return {"id": hashlib.sha1(("%s%s" % (time.time(), text)).encode()).hexdigest()[:10], "items": items,
+                "title": str(body.get("title") or "")[:120], "who": items[0]["who"], "excerpt": text[:280],
+                "by": by, "t": time.time()}
+
+    def add(self, body, by):
+        it = self.item(body, by)
+        mode = body.get("mode") or "now"
+        with self.cv:
+            if mode == "queue":
+                self.st["queue"].append(it)
+            else:
+                self.st["queue"].insert(0, it)
+                if self.st["current"]:
+                    self.st["current"] = None        # the worker moves on; the new clip replaces the old one on the Nest
+            self.changed("play" if mode != "queue" else "queue", by, it["title"])
+        return {"ok": True, "id": it["id"]}
+
+    def command(self, what, by, body):
+        stop_spk = None
+        with self.cv:
+            cur, s = self.st["current"], self.st["settings"]
+            if what == "stop":
+                stop_spk = cur and cur.get("speaker") or s["speaker"]
+                self.st["current"], self.st["queue"] = None, []
+            elif what == "skip":
+                if cur:
+                    self.st["current"] = None
+                    if not self.st["queue"]:
+                        stop_spk = cur.get("speaker")
+            elif what == "pause" and cur and cur.get("status") == "playing":
+                try:
+                    CASTERS[cur["speaker"]].pause()
+                except Exception as e:
+                    log("pause:", e)
+                cur.update(status="paused", paused_at=time.time())
+            elif what == "resume" and cur and cur.get("status") == "paused":
+                try:
+                    CASTERS[cur["speaker"]].resume()
+                except Exception as e:
+                    log("resume:", e)
+                cur["paused_total"] = cur.get("paused_total", 0) + time.time() - (cur.get("paused_at") or time.time())
+                cur.update(status="playing", paused_at=None)
+            elif what in ("replay", "restart"):
+                src = cur or self.st.get("last")
+                if src and src.get("items"):
+                    again = dict(src, id=src["id"] + "r", by=by, t=time.time(), status=None)
+                    for k in ("started", "paused_at", "paused_total", "marks", "dur", "pos"):
+                        again.pop(k, None)
+                    self.st["queue"].insert(0, again)
+                    self.st["current"] = None
+            elif what == "remove":
+                self.st["queue"] = [q for q in self.st["queue"] if q["id"] != body.get("id")]
+            elif what == "settings":
+                ch = []
+                if body.get("speaker") in SPEAKERS and body["speaker"] != s["speaker"]:
+                    s["speaker"] = body["speaker"]
+                    ch.append("switched to the %s" % SPEAKERS[s["speaker"]][3])
+                if body.get("rate") is not None:
+                    s["rate"] = max(0.6, min(1.6, float(body["rate"])))
+                    ch.append("set the speed to %.2fx" % s["rate"])
+                if body.get("no_children") is not None:
+                    s["no_children"] = flag(body["no_children"])
+                    ch.append("turned children's voices " + ("off" if s["no_children"] else "on"))
+                if body.get("volume") is not None:
+                    s["volume"] = max(0.0, min(1.0, float(body["volume"])))
+                    ch.append("set the volume to %d%%" % round(s["volume"] * 100))
+                    try:
+                        CASTERS[s["speaker"]].volume(s["volume"])
+                    except Exception as e:
+                        log("volume:", e)
+                self.changed("settings", by, "; ".join(ch))
+            else:
+                self.changed(what, by, (cur or {}).get("title", ""))
+        if stop_spk:
+            try:
+                CASTERS[stop_spk].stop()
+            except Exception as e:
+                log("stop:", e)
+        return self.public()
+
+    def run(self):
+        while True:
+            with self.cv:
+                while not self.st["current"] and not self.st["queue"]:
+                    self.cv.wait()
+                if not self.st["current"]:
+                    cur = self.st["queue"].pop(0)
+                    s = self.st["settings"]
+                    cur.update(status="preparing", speaker=s["speaker"], rate=s["rate"], no_children=s["no_children"])
+                    self.st["current"] = cur
+                    self.changed()
+                cur = self.st["current"]
+            if cur.get("status") == "preparing":
+                try:
+                    case = load_case(self.cid)
+                    path, marks, dur = room_mix(case, cur["items"], cur["rate"], cur["no_children"])
+                    with self.cv:
+                        if self.st["current"] is not cur:
+                            continue
+                    CASTERS[cur["speaker"]].play(path)
+                except Exception as e:
+                    log("room play failed:", repr(e))
+                    with self.cv:
+                        if self.st["current"] is cur:
+                            self.st["current"] = None
+                        self.changed("error", None, "The speaker could not play it: %s" % str(e)[:160])
+                    time.sleep(1)
+                    continue
+                with self.cv:
+                    if self.st["current"] is not cur:
+                        continue
+                    cur.update(status="playing", started=time.time(), paused_total=0, paused_at=None, marks=marks, dur=dur)
+                    self.changed()
+            played, quiet = False, 0
+            while True:
+                with self.cv:
+                    self.cv.wait(1.0)
+                    if self.st["current"] is not cur:
+                        break
+                    paused = cur.get("status") == "paused"
+                if paused:
+                    continue
+                state = CASTERS[cur["speaker"]].status().get("state")
+                if state in ("PLAYING", "BUFFERING"):
+                    played, quiet = True, 0
+                elif state == "PAUSED":
+                    quiet = 0
+                else:
+                    quiet += 1
+                    late = time.time() - cur.get("started", time.time()) > cur.get("dur", 0) + 5
+                    if (played and quiet >= 2) or quiet > 12 or (late and quiet >= 2):
+                        with self.cv:
+                            if self.st["current"] is cur:
+                                self.st["current"] = None
+                                self.st["last"] = {k: v for k, v in cur.items() if k != "marks"}
+                                self.changed("done", None, cur.get("title", ""))
+                        break
+
+
+ROOMS, _rooms_lock = {}, threading.Lock()
+
+
+def room(cid):
+    with _rooms_lock:
+        if cid not in ROOMS:
+            ROOMS[cid] = Room(cid)
+        return ROOMS[cid]
+
+
 SUMMARY_SYSTEM = ("You keep the casebook for a group playing a Sherlock Holmes detective game as the Baker Street "
                   "Irregulars. From the scenes they have read, their conversations and their notes, write a recap in "
                   "this order, each part starting with its heading on its own line:\n"
@@ -758,15 +1171,62 @@ def summary(case, save):
     return one_shot(SUMMARY_SYSTEM, "\n\n".join(parts)[-60000:], os.environ.get("SHERLOCK_SUMMARY_MODEL", "sonnet"))
 
 
+_summaries, _summaries_lock = {}, threading.Lock()
+
+
+def summary_job(case, save, fresh=False):
+    """Start (or report on) a summary written in the background. The last summary per case is kept with the
+    save revision it was written from, so reopening is instant and an older one can be shown while a new one is written."""
+    cid = case["id"]
+    sp = save_path(cid)
+    rev = os.path.getmtime(sp) if os.path.exists(sp) else 0
+    with _summaries_lock:
+        job = _summaries.setdefault(cid, {})
+        if job.get("text") and job.get("rev") == rev and not fresh and not job.get("running"):
+            return {"text": job["text"], "rev": rev, "t": job["t"], "current": True}
+        if job.get("error") and not job.get("running") and job.get("err_seen") is False:
+            job["err_seen"] = True
+            return {"error": job["error"], "last": job.get("text"), "last_t": job.get("t")}
+        if not job.get("running"):
+            job.update(running=True, started=time.time(), error=None, err_seen=None)
+
+            def work():
+                try:
+                    text = summary(case, save)
+                    with _summaries_lock:
+                        job.update(text=text, rev=rev, t=time.time(), running=False)
+                except Exception as e:
+                    log("summary failed:", repr(e))
+                    with _summaries_lock:
+                        job.update(error=str(e)[:300] or "The summary could not be written.", running=False, err_seen=False)
+            threading.Thread(target=work, daemon=True).start()
+        return {"pending": True, "elapsed": round(time.time() - job.get("started", time.time())),
+                "last": job.get("text"), "last_t": job.get("t")}
+
+
 def api(path, body, raw=None):
     if path == "/cases":
         return {"cases": list_cases()}
+    if path == "/map":
+        return map_hotspots()
     case = load_case(body.get("case") or "")
     with SAVE_LOCK:
         save = load_save(case["id"])
-    if path == "/rev":       # cheap change check for live sync between phones
+    by = player_name(body)
+    if by:
+        seen(case["id"], body)
+    if path == "/rev":       # cheap change check for live sync between phones (and who is at the table)
         sp = save_path(case["id"])
-        return {"rev": os.path.getmtime(sp) if os.path.exists(sp) else 0}
+        return {"rev": os.path.getmtime(sp) if os.path.exists(sp) else 0, "online": online(case["id"]),
+                "cast": cast_now(case["id"]), "room": room(case["id"]).public()}
+    if path == "/room":
+        return room(case["id"]).public()
+    if path == "/room_add":      # body: items [{who, text}], title, mode "now" | "queue"
+        room(case["id"]).add(body, by)
+        return room(case["id"]).public()
+    if path in ("/room_stop", "/room_skip", "/room_pause", "/room_resume", "/room_replay", "/room_restart",
+                "/room_remove", "/room_settings"):
+        return room(case["id"]).command(path[len("/room_"):], by, body)
     if path == "/state":
         return public_case(case, save)
     if path == "/visit":
@@ -779,9 +1239,27 @@ def api(path, body, raw=None):
             opt = None
         with SAVE_LOCK:
             save = load_save(case["id"])
-            entry, new = visit(case, save, code, opt)
+            note_player(save, body)
+            entry, new = visit(case, save, code, opt, by=by)
+            if new:
+                log_action(save, by, "read", code=code, opt=opt, name=entry.get("name", ""),
+                           label=entry.get("label", ""), lead=bool(save["visits"][-1].get("counts")))
+                if by and save["visits"][-1].get("counts"):    # advisory: the casebook passes to the next player
+                    save["turn"] = {"lead": next_lead(case["id"], save, by), "t": time.time(), "auto": True}
             write_save(case["id"], save)
         return {"code": code, "opt": opt, "new": new, "state": public_case(case, save)}
+    if path == "/pass":      # pass the casebook (lead investigator) on; advisory only
+        with SAVE_LOCK:
+            save = load_save(case["id"])
+            note_player(save, body)
+            cur = (save.get("turn") or {}).get("lead") or by
+            to = player_name({"by": body.get("to")}) or next_lead(case["id"], save, cur)
+            save["turn"] = {"lead": to, "t": time.time(), "by": by}
+            log_action(save, by, "pass", to=to)
+            write_save(case["id"], save)
+        return public_case(case, save)
+    if path == "/summary_job":   # summary in the background: the phone polls instead of holding one long request
+        return summary_job(case, save, bool(body.get("fresh")))
     if path == "/accuse":
         rule = case.get("accusation") or {}
         area = rule.get("area", "SE")
@@ -801,22 +1279,27 @@ def api(path, body, raw=None):
         ok = bool(loc and loc.get("accusation"))
         with SAVE_LOCK:
             save = load_save(case["id"])
-            save["accusations"].append({"name": raw_in, "code": code, "ok": ok, "how": how})
+            note_player(save, body)
+            save["accusations"].append({"name": raw_in, "code": code, "ok": ok, "how": how, "by": by, "t": time.time()})
+            log_action(save, by, "accuse", name=raw_in, code=code, ok=ok)
             if ok:
-                visit(case, save, code, None, counts=False)
+                visit(case, save, code, None, counts=False, by=by)
             write_save(case["id"], save)
         return {"ok": ok, "code": code, "how": how, "state": public_case(case, save)}
     if path == "/cast":
         key = body.get("speaker")
         if key not in CASTERS:
             return {"error": "unknown speaker"}
-        f = mix(case, body.get("items", []), body.get("rate", 1))
+        f = mix(case, adult_items(case, body.get("items", []), flag(body.get("no_children"))), body.get("rate", 1))
         CASTERS[key].play(f)
+        CAST_NOW[key] = {"case": case["id"], "by": by, "label": str(body.get("label") or "")[:120], "t": time.time(),
+                         "token": str(body.get("token") or "")[:40]}
         return {"ok": True, "speaker": SPEAKERS[key][3]}
     if path == "/cast_status":
         return CASTERS[body.get("speaker", "bedroom")].status()
     if path == "/cast_stop":
         CASTERS[body.get("speaker", "bedroom")].stop()
+        CAST_NOW.pop(body.get("speaker", "bedroom"), None)
         return {"ok": True}
     if path == "/cast_volume":
         CASTERS[body.get("speaker", "bedroom")].volume(body.get("volume", 0.5))
@@ -834,12 +1317,13 @@ def api(path, body, raw=None):
         with SAVE_LOCK:
             save = load_save(case["id"])
             save["notes"] = body.get("notes", "")[:20000]
+            if by:
+                note_player(save, body)
+                save["notes_by"] = {"by": by, "t": time.time()}
             write_save(case["id"], save)
         return {"ok": True}
     if path == "/speak":
-        who = body.get("who", "narrator")
-        if who != "narrator" and who not in case["characters"]:
-            who = "narrator"
+        who = voice_who(case, body.get("who", "narrator"), flag(body.get("no_children")))
         return {"clips": [render_async(case, who, s) for s in sentences(body.get("text", ""))]}
     if path == "/talk":
         said = (body.get("text") or "").strip()
@@ -858,8 +1342,11 @@ def api(path, body, raw=None):
         with SAVE_LOCK:
             save = load_save(case["id"])
             t = save["talks"].setdefault(key, [])
-            t.append({"from": "you", "text": said})
-            t.append({"from": key, "text": reply})
+            note_player(save, body)
+            now = time.time()
+            t.append({"from": "you", "text": said, "by": by, "t": now})
+            t.append({"from": key, "text": reply, "t": now})
+            log_action(save, by, "talk", char=key, name=case["characters"][key]["name"])
             write_save(case["id"], save)
         return {"who": key, "heard": heard, "reply": reply}
     if path == "/answer":
@@ -870,12 +1357,16 @@ def api(path, body, raw=None):
         with SAVE_LOCK:
             save = load_save(case["id"])
             save["answers"][str(body.get("i"))] = text
+            if by:
+                note_player(save, body)
+                save.setdefault("answer_by", {})[str(body.get("i"))] = {"by": by, "t": time.time()}
             write_save(case["id"], save)
         return {"heard": heard, "text": text}
     if path == "/close":
         with SAVE_LOCK:
             save = load_save(case["id"])
-            save["closed"] = {"time": time.time(), "leads": leads(save, case), "marks": judge(case, save)}
+            save["closed"] = {"time": time.time(), "leads": leads(save, case), "marks": judge(case, save), "by": by}
+            log_action(save, by, "close")
             write_save(case["id"], save)
         return public_case(case, save)
     if path == "/reset":
@@ -891,17 +1382,31 @@ def judge(case, save):
           if not q.get("part") or q["part"] in unlocked_parts(case, save)]
     if not qs:
         return {}
-    lines = ["Q%d (%s pts): %s\nOfficial answer: %s\nPlayers answered: %s\n"
-             % (i, q.get("points", 0), q["q"], q.get("answer", ""), save["answers"].get(str(i), "") or "(blank)")
+    def partial_lines(q):
+        return "".join("Partial answer worth %s pts: %s\n" % (pt.get("points", 0), pt.get("answer", "")) for pt in q.get("partial", []))
+    lines = ["Q%d (%s pts): %s\nOfficial answer: %s\n%sPlayers answered: %s\n"
+             % (i, q.get("points", 0), q["q"], q.get("answer", ""), partial_lines(q), save["answers"].get(str(i), "") or "(blank)")
              for i, q in qs]
     system = ("You mark answers in a detective board game. For each question decide if the players' answer matches "
               "the official answer in substance (spelling, wording and speech-recognition errors do not matter; a "
-              "vague or partly right answer earns nothing unless it names the key fact). Reply with JSON only: "
-              "[{\"q\":<number>,\"correct\":true,\"why\":\"short reason\"}, ...]")
+              "vague or partly right answer earns nothing unless it names the key fact). Some questions also list "
+              "partial answers with lower points: award the full points for the official answer, else the points of the "
+              "best matching partial answer, else 0. Reply with JSON only: "
+              "[{\"q\":<number>,\"correct\":true,\"points\":<points awarded>,\"why\":\"short reason\"}, ...]")
     try:
         out = one_shot(system, "\n".join(lines), JUDGE_MODEL)
         marks = json.loads(re.search(r"\[.*\]", out, re.S).group(0))
-        return {str(m["q"]): {"correct": bool(m.get("correct")), "why": m.get("why", "")} for m in marks}
+        res = {}
+        byq = dict(qs)
+        for m in marks:
+            q = byq.get(int(m["q"])) if str(m.get("q", "")).isdigit() else None
+            full = (q or {}).get("points", 0)
+            allowed = {full, 0} | {pt.get("points", 0) for pt in (q or {}).get("partial", [])}
+            pts = m.get("points")
+            if not isinstance(pts, (int, float)) or pts not in allowed:
+                pts = full if m.get("correct") else 0
+            res[str(m["q"])] = {"correct": bool(m.get("correct")) and pts == full, "points": pts, "why": m.get("why", "")}
+        return res
     except Exception as e:
         log("judge failed:", e)
         return {str(i): {"correct": None, "why": "Mark this one yourselves."} for i, _ in qs}
@@ -909,7 +1414,7 @@ def judge(case, save):
 
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png",
         ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".mp3": "audio/mpeg", ".webp": "image/webp",
-        ".json": "application/json"}
+        ".json": "application/json", ".woff2": "font/woff2", ".ico": "image/x-icon"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -934,6 +1439,21 @@ class Handler(BaseHTTPRequestHandler):
             if ".." not in rel and os.path.isfile(f) and os.path.splitext(f)[1].lower() in (".png", ".jpg", ".webp", ".svg"):
                 return self._send(200, open(f, "rb").read(), MIME[os.path.splitext(f)[1].lower()], "max-age=3600")
             return self._send(404, b"")
+        if path == "/api/map":
+            return self._send(200, json.dumps(map_hotspots(), ensure_ascii=False).encode())
+        if path == "/v2":
+            self.send_response(301)
+            self.send_header("Location", "/v2/" + (("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""))
+            self.end_headers()
+            return
+        if path.startswith("/v2/"):         # the v2 interface: web/v2/ with sub-folders (vendor/)
+            rel = os.path.normpath(path[len("/v2/"):] or "index.html").replace("\\", "/")
+            f = os.path.join(WEB, "v2", rel)
+            if ".." not in rel and os.path.isfile(f):
+                ext = os.path.splitext(f)[1].lower()
+                cache = "max-age=86400" if rel.startswith("vendor/") else "no-cache"
+                return self._send(200, open(f, "rb").read(), MIME.get(ext, "application/octet-stream"), cache)
+            return self._send(404, b"not found", "text/plain")
         name = "index.html" if path in ("/", "") else os.path.basename(path)
         f = os.path.join(WEB, name)
         if os.path.isfile(f):
