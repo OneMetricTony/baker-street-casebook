@@ -9,3 +9,6 @@ cases/*
 !cases/README.md
 !cases/demo-missing-violin/
 
+_dir/
+_patch/
+_shots/

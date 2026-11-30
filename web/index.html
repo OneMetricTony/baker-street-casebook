@@ -283,6 +283,16 @@
         [el('b', { text: c.title }), el('small', { text: c.subtitle })]));
     });
     if (!j.cases.length) app.appendChild(el('p', { class: 'hint', text: 'No cases yet. Add one under cases/.' }));
+    var rules = el('details', { class: 'card' }, [el('summary', { text: 'How to play' })]);
+    ['Everyone cooperates. Take turns as lead investigator: pick a lead, find its address in the London Directory (Travel tab), and read it. One entry per turn.',
+     'Rereading a visited lead, the newspaper and the directory are always free. Rereading a lead after earning the circled letter it asked for is also free.',
+     'Addresses in the E, S and QP districts cannot be visited unless a case says so.',
+     'Stuck? Visit Sherlock Holmes at 42 NW, or read the questions: you are probably closer than you think.',
+     'When you stop, answer both series of questions, then read the solution. Score: question points, +5 for each lead fewer than Holmes, −5 for each lead more. Holmes always scores 100.',
+     'Cases 1 to 4 stand alone. Cases 5 to 9 lead into case 10, which must be played last; from case 6, earlier 1889 newspapers may help.'
+    ].forEach(function (t) { rules.appendChild(el('p', { class: 'hint', text: t })); });
+    app.appendChild(rules);
+
   }
 
   async function open() {
@@ -518,10 +528,25 @@
         el('div', { class: 'mark ' + (m.correct ? 'ok' : m.correct === false ? 'no' : ''), text: (m.correct ? '✓ ' + (q.points ? q.points + ' pts ' : '') + '— ' : m.correct === false ? '✗ 0 pts — ' : '? ') + (m.why || '') })
       ]));
     });
-    var holmes = st.holmes_leads;
+    var holmes = st.holmes_leads, leads = st.closed.leads, pen = st.penalty || 0;
+    var diff = holmes ? (holmes - leads) * 5 : 0;           // rulebook: +5 per lead fewer than Holmes, -5 per extra lead
+    var final = got - pen + diff;
+    var verdict = final >= 100 ? 'You are one of the very few to have surpassed the master in his field. Maybe tales of your investigative feats will be passed on to the generations to come…'
+      : final >= 70 ? 'Congratulations! Only Sherlock Holmes could find fault with your performance, but you have proven yourself an excellent investigator!'
+      : final >= 35 ? 'You solved most of the case. Holmes thinks you’re clearly ready to take on more!'
+      : 'Sometimes, even good investigators fail. Review the game tips, and maybe you’ll do better next time!';
+    var lines = [
+      ['Questions', got + ' / ' + total],
+      ['Leads', leads + ' followed vs Holmes ' + (holmes || '?') + (diff ? (diff > 0 ? '  → +' : '  → −') + Math.abs(diff) : '  → ±0')],
+    ];
+    if (pen) lines.push(['Wrong accusations', '−' + pen]);
+    var tbl = el('table', { class: 'dir' });
+    lines.forEach(function (l) { tbl.appendChild(el('tr', null, [el('td', { text: l[0] }), el('td', { class: 'c', text: l[1] })])); });
     b.prepend(el('div', { class: 'card score' }, [
-      el('div', { text: total ? (got - (st.penalty || 0)) + ' / ' + total + ' points' : right + ' of ' + st.questions.length + ' correct' + (st.penalty ? ', −' + st.penalty + ' pts' : '') }),
-      el('div', { class: 'hint', text: st.closed.leads + ' leads followed' + (holmes ? ' · Holmes needed ' + holmes : '') + (st.penalty ? ' · −' + st.penalty + ' for wrong accusations' : '') + ' (see the rulebook for the lead penalty)' })
+      el('div', { text: 'Final score: ' + final }),
+      el('div', { class: 'hint', text: 'Holmes: 100' }),
+      tbl,
+      el('p', { class: 'hint', text: verdict, style: 'text-align:left;margin-top:10px' })
     ]));
     if (st.solution.length) b.appendChild(entryView('Holmes explains', null, st.solution));
   }

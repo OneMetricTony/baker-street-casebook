@@ -248,8 +248,10 @@ def visited_entries(case, save):
     return [render_entry(case, v["code"], v.get("opt"), v["letters"]) for v in seen.values()]
 
 
-def leads(save):
-    return sum(1 for v in save["visits"] if v.get("counts"))
+def leads(save, case=None):
+    """Leads that count toward the score; a case's free_leads never count (rulebook, Score)."""
+    free = {norm_code(c) for c in (case or {}).get("free_leads", [])}
+    return sum(1 for v in save["visits"] if v.get("counts") and norm_code(v["code"]) not in free)
 
 
 def visit(case, save, code, opt=None, counts=None):
@@ -572,7 +574,7 @@ def public_case(case, save):
     return {
         "id": case["id"], "title": case.get("title"), "subtitle": case.get("subtitle", ""),
         "intro": segments(case.get("intro", "")), "characters": chars, "visited": visited_entries(case, save),
-        "leads": leads(save), "letters": save["letters"], "accusations": save["accusations"],
+        "leads": leads(save, case), "letters": save["letters"], "accusations": save["accusations"],
         "penalty": 10 * sum(1 for a in save["accusations"] if not a["ok"]),
         "met": met_characters(case, save), "notes": save.get("notes", ""), "talks": save.get("talks", {}),
         "directory": case.get("directory", []), "questions": qs, "questions_note": case.get("questions_note", ""),
@@ -686,7 +688,7 @@ def api(path, body, raw=None):
     if path == "/close":
         with SAVE_LOCK:
             save = load_save(case["id"])
-            save["closed"] = {"time": time.time(), "leads": leads(save), "marks": judge(case, save)}
+            save["closed"] = {"time": time.time(), "leads": leads(save, case), "marks": judge(case, save)}
             write_save(case["id"], save)
         return public_case(case, save)
     if path == "/reset":
