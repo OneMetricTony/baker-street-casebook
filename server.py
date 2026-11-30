@@ -529,7 +529,7 @@ def public_case(case, save):
         "penalty": 10 * sum(1 for a in save["accusations"] if not a["ok"]),
         "met": met_characters(case, save), "notes": save.get("notes", ""), "talks": save.get("talks", {}),
         "directory": case.get("directory", []), "questions": qs, "questions_note": case.get("questions_note", ""),
-        "accuse_rule": case.get("accuse_rule", ""), "answers": save.get("answers", {}), "closed": closed,
+        "accuse_rule": case.get("accuse_rule", ""), "part_titles": {k: v.get("title", "") for k, v in case.get("question_parts", {}).items()}, "answers": save.get("answers", {}), "closed": closed,
         "solution": segments(case.get("solution", "")) if closed else [],
         "official": {str(q["i"]): case["questions"][q["i"]].get("answer", "") for q in qs} if closed else {},
         "holmes_leads": case.get("holmes_leads") if closed else None,

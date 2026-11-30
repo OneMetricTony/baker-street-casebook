@@ -463,14 +463,14 @@
       if (!st.questions.length) { b.appendChild(el('p', { class: 'hint', text: st.questions_note || 'No questions are unlocked yet.' })); return; }
       var lastPart = null;
       st.questions.forEach(function (q) {
-        if (q.part && q.part !== lastPart) { b.appendChild(el('h2', { text: 'Part ' + q.part + ' questions' })); lastPart = q.part; }
+        if (q.part && q.part !== lastPart) { b.appendChild(el('h2', { text: (st.part_titles && st.part_titles[q.part]) || ('Part ' + q.part + ' questions') })); lastPart = q.part; }
         var ta = el('input', { type: 'text', placeholder: 'Your answer…' }); ta.value = st.answers[q.i] || '';
         ta.onchange = function () { st.answers[q.i] = ta.value; post('/answer', { case: S.caseId, i: q.i, text: ta.value }).catch(function () {}); };
         var mic = el('button', { class: 'mic small', type: 'button' });
         recorder(mic, { idle: '🎙', rec: 'Send', work: '…' }, async function (blob) {
           var j = await postAudio('/answer', { case: S.caseId, i: q.i }, blob); ta.value = st.answers[q.i] = j.text || '';
         });
-        b.appendChild(el('div', { class: 'q' }, [el('div', null, [el('span', { class: 'qq', text: q.q }), el('span', { class: 'pts', text: '  ' + q.points + ' pts' })]),
+        b.appendChild(el('div', { class: 'q' }, [el('div', null, [el('span', { class: 'qq', text: q.q }), q.points ? el('span', { class: 'pts', text: '  ' + q.points + ' pts' }) : null]),
           el('div', { class: 'row' }, [ta, mic])]));
       });
       if (st.questions_note) b.appendChild(el('p', { class: 'hint', text: st.questions_note }));
@@ -482,19 +482,19 @@
       b.appendChild(close);
       return;
     }
-    var marks = st.closed.marks || {}, total = 0, got = 0;
+    var marks = st.closed.marks || {}, total = 0, got = 0, right = 0;
     st.questions.forEach(function (q) {
-      total += q.points; var m = marks[q.i] || {}; if (m.correct) got += q.points;
+      total += q.points; var m = marks[q.i] || {}; if (m.correct) { got += q.points; right++; }
       b.appendChild(el('div', { class: 'q' }, [
         el('div', { class: 'qq', text: q.q }),
         el('div', null, ['You said: ', el('i', { text: st.answers[q.i] || '(blank)' })]),
         el('div', null, ['Answer: ', el('b', { text: st.official[q.i] || '' })]),
-        el('div', { class: 'mark ' + (m.correct ? 'ok' : m.correct === false ? 'no' : ''), text: (m.correct ? '✓ ' + q.points + ' pts — ' : m.correct === false ? '✗ 0 pts — ' : '? ') + (m.why || '') })
+        el('div', { class: 'mark ' + (m.correct ? 'ok' : m.correct === false ? 'no' : ''), text: (m.correct ? '✓ ' + (q.points ? q.points + ' pts ' : '') + '— ' : m.correct === false ? '✗ 0 pts — ' : '? ') + (m.why || '') })
       ]));
     });
     var holmes = st.holmes_leads;
     b.prepend(el('div', { class: 'card score' }, [
-      el('div', { text: (got - (st.penalty || 0)) + ' / ' + total + ' points' }),
+      el('div', { text: total ? (got - (st.penalty || 0)) + ' / ' + total + ' points' : right + ' of ' + st.questions.length + ' correct' + (st.penalty ? ', −' + st.penalty + ' pts' : '') }),
       el('div', { class: 'hint', text: st.closed.leads + ' leads followed' + (holmes ? ' · Holmes needed ' + holmes : '') + (st.penalty ? ' · −' + st.penalty + ' for wrong accusations' : '') + ' (see the rulebook for the lead penalty)' })
     ]));
     if (st.solution.length) b.appendChild(entryView('Holmes explains', null, st.solution));
