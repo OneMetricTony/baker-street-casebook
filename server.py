@@ -231,7 +231,10 @@ def save_path(cid):
 
 def load_save(cid):
     p = save_path(cid)
-    s = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+    s = {}
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            s = json.load(f)
     s.setdefault("visits", [{"code": c, "opt": None, "letters": [], "counts": True} for c in s.pop("visited", [])])
     for k, v in (("letters", []), ("notes", ""), ("talks", {}), ("answers", {}), ("accusations", [])):
         s.setdefault(k, v)
@@ -241,7 +244,13 @@ def load_save(cid):
 
 def write_save(cid, s):
     tmp = save_path(cid) + ".tmp"
-    json.dump(s, open(tmp, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(s, f, indent=1, ensure_ascii=False)
+    for attempt in range(20):      # a reader may hold the file for a moment on Windows
+        try:
+            return os.replace(tmp, save_path(cid))
+        except PermissionError:
+            time.sleep(0.05)
     os.replace(tmp, save_path(cid))
 
 
@@ -295,8 +304,20 @@ def clip_name(case, who, text):
     return hashlib.sha1(json.dumps([voice_for(case, who), text], sort_keys=True).encode()).hexdigest()[:20] + ".mp3"
 
 
+_name_locks, _name_locks_guard = {}, threading.Lock()
+
+
 def render(case, who, text):
-    """Text in a character's voice -> mp3 in audio_cache (cached by content)."""
+    """Text in a character's voice -> mp3 in audio_cache (cached by content). One writer per clip:
+    Windows refuses to replace a file another thread is writing or reading."""
+    name = clip_name(case, who, text)
+    with _name_locks_guard:
+        lk = _name_locks.setdefault(name, threading.Lock())
+    with lk:
+        return _render(case, who, text)
+
+
+def _render(case, who, text):
     v = voice_for(case, who)
     name = clip_name(case, who, text)
     out = os.path.join(AUDIO, name)
@@ -735,6 +756,9 @@ def api(path, body, raw=None):
     case = load_case(body.get("case") or "")
     with SAVE_LOCK:
         save = load_save(case["id"])
+    if path == "/rev":       # cheap change check for live sync between phones
+        sp = save_path(case["id"])
+        return {"rev": os.path.getmtime(sp) if os.path.exists(sp) else 0}
     if path == "/state":
         return public_case(case, save)
     if path == "/visit":

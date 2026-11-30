@@ -713,6 +713,38 @@
     if (st.solution.length) b.appendChild(entryView('Holmes explains', null, st.solution));
   }
 
+  // ------------------------------------------------------------ live sync between phones
+  function sig(st) {
+    return JSON.stringify([st.visited.map(function (v) { return v.code + '|' + (v.opt || '') + '|' + v.segments.length; }),
+      st.letters, st.notes, st.answers, Object.keys(st.talks || {}).map(function (k) { return k + st.talks[k].length; }),
+      !!st.closed, (st.accusations || []).length]);
+  }
+  function busy() {
+    var a = document.activeElement;
+    return (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) || document.querySelector('.mic.rec, .mic.busy, .modal-bg') ||
+      (SET.out === 'phone' && !audio.paused);
+  }
+  function applyPending() {
+    if (!S.pending || busy()) return;
+    var y = window.scrollY; S.st = S.pending; S.pending = null; render(); window.scrollTo(0, y);
+  }
+  setInterval(async function () {
+    if (!S.caseId || !S.st || document.hidden) return;
+    applyPending();
+    var r; try { r = await post('/rev', { case: S.caseId }); } catch (e) { return; }
+    if (r.rev === S.rev) return;
+    var first = S.rev === undefined; S.rev = r.rev; if (first) return;
+    var st; try { st = await post('/state', { case: S.caseId }); } catch (e) { return; }
+    var base = S.pending || S.st;
+    if (sig(st) === sig(base)) return;
+    var had = base.visited.map(function (v) { return v.code + '|' + (v.opt || ''); });
+    var fresh = st.visited.filter(function (v) { return had.indexOf(v.code + '|' + (v.opt || '')) === -1; });
+    if (fresh.length) toast('Your partner read ' + fresh.map(function (v) { return v.code + (v.name ? ' (' + v.name + ')' : ''); }).join(', '), 6000);
+    else if (st.closed && !base.closed) toast('Your partner closed the case.', 6000);
+    else toast('Updated from the other phone.', 2500);
+    S.pending = st; applyPending();
+  }, 3000);
+
   // first touch anywhere unlocks audio on iPhone
   document.addEventListener('touchend', function once() { prime(); document.removeEventListener('touchend', once); }, { once: true });
   if (S.caseId) open(); else home();
