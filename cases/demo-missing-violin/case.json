@@ -1,0 +1,43 @@
+{
+  "title": "Demo: The Silent Violin",
+  "subtitle": "A short practice case written for this app (not from the box)",
+  "campaign": "Practice",
+  "order": 0,
+  "holmes_leads": 3,
+  "narrator_voice": {"engine": "edge", "voice": "en-GB-RyanNeural", "rate": "-8%", "pitch": "-4Hz"},
+  "intro": "London, a grey morning in November 1889. Wiggins gathers the Irregulars under the arch by Baker Street station.\n\n@wiggins: Right, you lot. Mr Holmes says a violin has gone missing from Signor Bellini, the music teacher on Marylebone Lane. Worth more than all of us put together. He wants it found before the concert on Saturday, and he wants it quiet.\n\nThe children exchange glances. A music teacher, a missing fiddle, and three days to find it.",
+  "characters": {
+    "wiggins": {"name": "Wiggins", "role": "Leader of the Baker Street Irregulars", "always": true,
+      "personality": "Cocky, quick, loyal to Mr Holmes and fiercely protective of the younger Irregulars. Talks in cheerful London street slang.",
+      "knowledge": "He knows only what Mr Holmes told him: the violin belongs to Signor Bellini of Marylebone Lane and must be found before the Saturday concert. He has heard nothing else yet, and he will happily remind the others what they have learned so far from the scenes below.",
+      "voice": {"engine": "edge", "voice": "en-GB-ThomasNeural", "rate": "+8%", "pitch": "+12Hz"}},
+    "bellini": {"name": "Signor Bellini", "role": "Music teacher, Marylebone Lane",
+      "personality": "Excitable Italian music master, dramatic, proud, sprinkles Italian words into his English. Suspicious of street children at first but softens if they are polite.",
+      "voice": {"engine": "edge", "voice": "en-GB-RyanNeural", "rate": "+4%", "pitch": "-14Hz"}},
+    "maggie": {"name": "Maggie Doyle", "role": "Bellini's housemaid",
+      "personality": "Young Irish housemaid, nervous, kind, worried she will be blamed. Talks quickly when frightened.",
+      "voice": {"engine": "edge", "voice": "en-IE-EmilyNeural", "rate": "+6%", "pitch": "+4Hz"}},
+    "pawnbroker": {"name": "Mr Isaac Lowe", "role": "Pawnbroker, Seven Dials",
+      "personality": "Dry, careful old pawnbroker who weighs every word, as if each costs a penny. Not dishonest, but no friend of the police.",
+      "voice": {"engine": "edge", "voice": "en-GB-RyanNeural", "rate": "-14%", "pitch": "-22Hz"}}
+  },
+  "locations": {
+    "3NW": {"name": "Signor Bellini's house, Marylebone Lane", "aliases": ["Bellini", "Marylebone Lane"], "characters": ["bellini", "maggie"],
+      "text": "A tall narrow house rings with the sound of a piano being played very badly. Signor Bellini flings the door open himself.\n\n@bellini: You are from Mister Holmes? Bambini? Dio mio. Very well. My Guarneri was in its case on the stand on Tuesday night. Wednesday morning, the case is there, the violin is gone. Nobody broke in. The window is locked. Only I and Maggie have keys.\n\nBehind him, a young maid twists her apron.\n\n@maggie: I never touched it, I swear. Though, on Tuesday evening the piano tuner came late, a new man, not the usual one. He was alone in the music room a good ten minutes while I fetched his tea.\n\nOn the stand, the violin case lies open. Inside the lid someone has scratched a small mark: a circle with a line through it."},
+    "7WC": {"name": "Lowe's pawnshop, Seven Dials", "aliases": ["pawnshop", "Lowe", "Seven Dials"], "characters": ["pawnbroker"],
+      "text": "Three brass balls hang over a dusty door. Inside, Mr Lowe peers at the children over his spectacles.\n\n@pawnbroker: A violin? I see a great many violins. But I will tell you this for nothing: a man came in yesterday asking what a Guarneri would fetch. Said he tuned pianos for a living. I told him a stolen Guarneri fetches six months in Newgate. He left in a hurry, towards the Lamb and Flag.\n\nOn the counter lies a pawn ticket stamped with a circle with a line through it, the shop's own mark."},
+    "9WC": {"name": "The Lamb and Flag, Rose Street", "aliases": ["Lamb and Flag", "pub"], "characters": [],
+      "text": "The pub is dark and loud. In a corner booth, a thin man in a tuner's apron sits with a long, narrow parcel wrapped in sacking across his knees. When he sees the children watching, he grips it tighter. The landlord tells you the man has a room upstairs and has paid until Friday."}
+  },
+  "directory": [
+    {"name": "Signor Bellini, music teacher", "code": "3 NW"},
+    {"name": "Lowe, pawnbroker", "code": "7 WC"},
+    {"name": "The Lamb and Flag", "code": "9 WC", "note": "public house"}
+  ],
+  "questions": [
+    {"q": "Who took the violin?", "answer": "The new piano tuner who visited on Tuesday evening.", "points": 20},
+    {"q": "Where is the violin now?", "answer": "At the Lamb and Flag, wrapped in sacking, with the tuner (his room upstairs).", "points": 15},
+    {"q": "What did the mark scratched in the violin case mean?", "answer": "It is Lowe the pawnbroker's mark: the tuner had already had the violin valued there, or meant to pawn it.", "points": 10}
+  ],
+  "solution": "@wiggins: Mr Holmes had it in a minute, he did.\n\nThe new piano tuner took his ten minutes alone in the music room to lift the Guarneri from its case. He had already tried to have it valued at Lowe's in Seven Dials, whose mark of a circle and line he had scratched in the lid to note the price. Frightened off by the pawnbroker, he hid at the Lamb and Flag, waiting to sell it elsewhere. Mr Holmes followed three leads: Bellini's house, Lowe's shop, and the Lamb and Flag."
+}

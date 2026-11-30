@@ -1,0 +1,11 @@
+.venv/
+audio_cache/
+saves/
+*.log
+__pycache__/
+empty_mcp.json
+# case text from the boxed game stays on this PC; only the demo case is shared
+cases/*
+!cases/README.md
+!cases/demo-missing-violin/
+
