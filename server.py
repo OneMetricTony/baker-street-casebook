@@ -175,8 +175,17 @@ def london_directory():
     if not os.path.exists(DIRECTORY_FILE):
         return []
     m = os.path.getmtime(DIRECTORY_FILE)
+    sf = os.path.join(CASES, "_streets.json")
+    m = (m, os.path.getmtime(sf) if os.path.exists(sf) else 0)
     if m != _dir_cache[0]:
-        _dir_cache[:] = [m, json.load(open(DIRECTORY_FILE, encoding="utf-8"))]
+        entries = json.load(open(DIRECTORY_FILE, encoding="utf-8"))
+        if os.path.exists(sf):   # streets and landmarks read off the board map
+            for st in json.load(open(sf, encoding="utf-8")):
+                near = ["%d %s" % (n["block"], n["district"]) for n in st["near"]]
+                if near:
+                    entries.append({"name": st["name"], "code": near[0], "category": "Map: " + st.get("kind", "street"),
+                                    "note": "near blocks " + ", ".join(near) + (" (name unclear on the map)" if st.get("uncertain") else "")})
+        _dir_cache[:] = [m, entries]
     return _dir_cache[1]
 
 
