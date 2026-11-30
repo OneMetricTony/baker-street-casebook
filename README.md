@@ -7,7 +7,7 @@ leads you followed, and marks your answers when you close the case.
 ## Run it
 
 1. Double-click `start_casebook.cmd` (or `.venv\Scripts\python.exe -u server.py`).
-2. On a phone or laptop in the tailnet open **https://desktop-gs4ipoi.tail023af2.ts.net:8443/**
+2. On a phone or laptop in the tailnet open your machine's Tailscale HTTPS address on port 8443 (set up once with `tailscale serve --bg --https=8443 http://127.0.0.1:8790`)
    (HTTPS is needed for the microphone). On the laptop itself, http://127.0.0.1:8790/ also works.
 
 ## How it works
