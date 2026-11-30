@@ -353,21 +353,43 @@
     var form = el('form', { class: 'row', onsubmit: function (e) { e.preventDefault(); go(input.value); } }, [input, el('button', { class: 'btn primary', type: 'submit', text: 'Go' })]);
     b.appendChild(el('h2', { text: 'Follow a lead' }));
     b.appendChild(form);
-    b.appendChild(el('p', { class: 'hint', text: 'Look the place up in the London Directory or on the map from the box, then type its number and area (like 8 NW). Each new entry read counts as one lead; circled letters are tracked for you.' }));
-    if (S.st.map_url) b.appendChild(el('img', { class: 'map', src: '/case-files/' + S.caseId + '/' + S.st.map_url, alt: 'Map of London' }));
-    if (S.st.directory && S.st.directory.length) {
-      b.appendChild(el('h2', { text: 'Directory' }));
-      var f = el('input', { type: 'text', placeholder: 'Search the directory…' });
-      var t = el('table', { class: 'dir' });
-      var fill = function () {
-        t.innerHTML = '';
-        var q = f.value.toLowerCase();
-        S.st.directory.filter(function (d) { return !q || (d.name + ' ' + (d.note || '')).toLowerCase().indexOf(q) !== -1; }).forEach(function (d) {
-          t.appendChild(el('tr', { onclick: function () { input.value = d.code; input.focus(); } }, [el('td', null, [d.name, d.note ? el('div', { class: 'hint', text: d.note }) : null]), el('td', { class: 'c', text: d.code })]));
-        });
-      };
-      f.oninput = fill; fill();
-      b.appendChild(f); b.appendChild(t);
+    b.appendChild(el('p', { class: 'hint', text: 'Type the number and area (like 8 NW), or find a name in the London Directory below by typing or speaking. Each new entry read counts as one lead; circled letters are tracked for you.' }));
+    // ---- find a name in the London Directory (typed or spoken)
+    b.appendChild(el('h2', { text: 'London Directory' }));
+    var f = el('input', { type: 'text', placeholder: 'Search a name, shop or place…', autocomplete: 'off' });
+    var dmic = el('button', { class: 'mic small', type: 'button' });
+    b.appendChild(el('div', { class: 'row' }, [f, dmic]));
+    var said = el('div', { class: 'hint' }); b.appendChild(said);
+    var t = el('table', { class: 'dir' }); b.appendChild(t);
+    function rows(list) {
+      t.innerHTML = '';
+      list.slice(0, 60).forEach(function (d) {
+        var unused = /\b(E|S|QP)$/.test(d.code.trim());
+        t.appendChild(el('tr', { onclick: function () { input.value = d.code; window.scrollTo({ top: 0, behavior: 'smooth' }); input.focus(); toast(d.name + ': ' + d.code + '. Tap Go to visit (1 lead).'); } }, [
+          el('td', null, [d.name, (d.category || d.note || unused) ? el('div', { class: 'hint', text: [d.category, d.note, unused ? 'district not used in this game' : ''].filter(Boolean).join(' · ') }) : null]),
+          el('td', { class: 'c', text: d.code })]));
+      });
+      if (!list.length) t.appendChild(el('tr', null, [el('td', { class: 'hint', text: 'No match.' })]));
+    }
+    function norm(x) { return x.toLowerCase().replace(/[^a-z0-9 ]/g, ' '); }
+    function fill() {
+      var q = norm(f.value).trim().split(/\s+/).filter(Boolean);
+      var all = (S.st.directory || []).concat(S.dir || []);
+      if (!q.length) { rows(S.st.directory || []); return; }
+      rows(all.filter(function (d) { var hay = norm(d.name + ' ' + (d.category || '') + ' ' + (d.note || '') + ' ' + d.code); return q.every(function (w) { return hay.indexOf(w) !== -1; }); }));
+    }
+    f.oninput = function () { said.textContent = ''; fill(); };
+    if (!S.dir) post('/directory', { case: S.caseId }).then(function (j) { S.dir = j.entries; fill(); }).catch(function () {});
+    fill();
+    recorder(dmic, { idle: '🎙', rec: 'Send', work: '…' }, async function (blob) {
+      var j = await postAudio('/find', { case: S.caseId }, blob);
+      said.textContent = j.heard ? 'Heard: “' + j.heard + '”' : '';
+      f.value = ''; rows(j.matches || []);
+    });
+    if (S.st.map_url) {
+      b.appendChild(el('h2', { text: 'Map' }));
+      b.appendChild(el('a', { href: '/case-files/' + S.st.map_url, target: '_blank' }, [el('img', { class: 'map', src: '/case-files/' + S.st.map_url, alt: 'Map of London postal districts' })]));
+      b.appendChild(el('p', { class: 'hint', text: 'NW North West · WC West Central · EC East Central · SW South West · SE South East. Tap to enlarge.' }));
     }
     if (S.st.accuse_rule) {
       b.appendChild(el('h2', { text: 'Accuse' }));

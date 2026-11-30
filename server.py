@@ -166,6 +166,53 @@ def render_entry(case, code, opt, letters):
     return out
 
 
+DIRECTORY_FILE = os.path.join(CASES, "_london_directory.json")
+_dir_cache = [0, []]
+
+
+def london_directory():
+    """The box's London Directory (shared by every case): [{"name", "code", "category"?}]."""
+    if not os.path.exists(DIRECTORY_FILE):
+        return []
+    m = os.path.getmtime(DIRECTORY_FILE)
+    if m != _dir_cache[0]:
+        _dir_cache[:] = [m, json.load(open(DIRECTORY_FILE, encoding="utf-8"))]
+    return _dir_cache[1]
+
+
+def _words(s):
+    return [w for w in re.findall(r"[a-z0-9']+", s.lower().replace("&", " and ")) if w not in ("the", "mr", "mrs", "miss", "dr", "sir", "and", "co")]
+
+
+def find_in_directory(case, query, limit=8):
+    """Spoken or typed name -> best directory matches. 'Agatha Jennings' finds 'Jennings, Agatha'."""
+    import difflib
+    q = _words(re.sub(r"^\s*(let'?s\s+)?(go|going|visit|travel|head)\s+(to|and see)\s+", "", query, flags=re.I))
+    if not q:
+        return []
+    entries = case.get("directory", []) + london_directory()
+    scored = []
+    for e in entries:
+        w = _words(e["name"])
+        if not w:
+            continue
+        hits = sum(max(difflib.SequenceMatcher(None, a, b).ratio() for b in w) for a in q) / len(q)
+        whole = difflib.SequenceMatcher(None, " ".join(sorted(q)), " ".join(sorted(w))).ratio()
+        score = 0.7 * hits + 0.3 * whole
+        if score > 0.6:
+            scored.append((score, e))
+    scored.sort(key=lambda x: -x[0])
+    out, seen = [], set()
+    for sc, e in scored:
+        k = (e["name"], e["code"])
+        if k not in seen:
+            seen.add(k)
+            out.append(dict(e, score=round(sc, 2)))
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---------------------------------------------------------------- saves
 
 def save_path(cid):
@@ -400,7 +447,7 @@ How to play this part:
 - You are {name}, in London in the 1880s, in a Sherlock Holmes mystery. Stay in character at all times.
   Never mention being an AI, a game, a booklet, entries, leads, letters to circle, players or rules.
 - The people talking to you are the Baker Street Irregulars, street children who work for Mr Sherlock Holmes,
-  led by Wiggins (Henry Wiggins). Treat them as you would plausibly treat ragged but sharp street urchins.
+  led by Wiggins (Henry Wiggins); most live in an abandoned factory near 221B Baker Street. Treat them as you would plausibly treat ragged but sharp street urchins.
 - Your replies are read aloud by a text-to-speech voice. Speak in plain spoken sentences: no stage directions,
   no asterisks, no emoji, no lists. Usually two to four sentences; more only if asked for a full account.
 - What you know is ONLY what is written below under "About you" and "What happened when the Irregulars were
@@ -533,7 +580,7 @@ def public_case(case, save):
         "solution": segments(case.get("solution", "")) if closed else [],
         "official": {str(q["i"]): case["questions"][q["i"]].get("answer", "") for q in qs} if closed else {},
         "holmes_leads": case.get("holmes_leads") if closed else None,
-        "map_url": case.get("map_url", ""),
+        "map_url": (case["id"] + "/" + case["map_url"]) if case.get("map_url") else ("_map.jpg" if os.path.exists(os.path.join(CASES, "_map.jpg")) else ""),
         "newspaper": segments(case.get("newspaper", "")), "newspaper_title": case.get("newspaper_title", "Newspaper"),
     }
 
@@ -587,6 +634,13 @@ def api(path, body, raw=None):
                 visit(case, save, code, None, counts=False)
             write_save(case["id"], save)
         return {"ok": ok, "code": code, "how": how, "state": public_case(case, save)}
+    if path == "/directory":
+        return {"entries": london_directory()}
+    if path == "/find":
+        heard, text = None, body.get("text", "")
+        if raw is not None:
+            heard = text = EARS.hear(raw, "London directory. " + ", ".join(e["name"] for e in case.get("directory", [])))
+        return {"heard": heard, "matches": find_in_directory(case, text)}
     if path == "/notes":
         with SAVE_LOCK:
             save = load_save(case["id"])
