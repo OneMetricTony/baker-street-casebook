@@ -534,6 +534,7 @@ def public_case(case, save):
         "official": {str(q["i"]): case["questions"][q["i"]].get("answer", "") for q in qs} if closed else {},
         "holmes_leads": case.get("holmes_leads") if closed else None,
         "map_url": case.get("map_url", ""),
+        "newspaper": segments(case.get("newspaper", "")), "newspaper_title": case.get("newspaper_title", "Newspaper"),
     }
 
 

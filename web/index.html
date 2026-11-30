@@ -27,8 +27,8 @@
   .case-pick { display:block; width:100%; text-align:left; }
   .case-pick small { display:block; color:var(--dim); }
   nav.tabs { position:sticky; top:0; z-index:5; display:flex; gap:4px; background:var(--bg); padding:8px 0; overflow-x:auto; }
-  nav.tabs button { flex:1; min-width:64px; border:1px solid var(--line); background:var(--card); border-radius:10px; padding:8px 4px;
-                    font-size:14px; color:var(--dim); cursor:pointer; white-space:nowrap; }
+  nav.tabs button { flex:1; min-width:0; border:1px solid var(--line); background:var(--card); border-radius:10px; padding:8px 2px;
+                    font-size:13px; color:var(--dim); cursor:pointer; white-space:nowrap; }
   nav.tabs button.on { background:var(--accent); color:var(--ink); border-color:var(--accent); font-weight:bold; }
   .tab[hidden] { display:none; }
   .entry h3 { margin:0 0 6px; font-size:17px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
@@ -304,13 +304,13 @@
     app.appendChild(head);
     app.appendChild(el('h1', { text: st.title }));
     if (st.subtitle) app.appendChild(el('p', { class: 'sub', text: st.subtitle }));
-    var tabs = [['story', 'Story'], ['travel', 'Travel'], ['talk', 'Talk'], ['notes', 'Notes'], ['close', st.closed ? 'Solution' : 'Close case']];
+    var tabs = [['story', 'Story'], ['travel', 'Travel'], ['talk', 'Talk']].concat(st.newspaper && st.newspaper.length ? [['paper', 'Paper']] : []).concat([['notes', 'Notes'], ['close', st.closed ? 'Solution' : 'Close']]);
     var nav = el('nav', { class: 'tabs' });
     tabs.forEach(function (t) { nav.appendChild(el('button', { class: S.tab === t[0] ? 'on' : '', text: t[1], onclick: function () { S.tab = t[0]; keep(); render(); } })); });
     app.appendChild(nav);
     var body = el('div', { class: 'tab' });
     app.appendChild(body);
-    ({ story: storyTab, travel: travelTab, talk: talkTab, notes: notesTab, close: closeTab })[S.tab](body);
+    ({ story: storyTab, travel: travelTab, talk: talkTab, paper: paperTab, notes: notesTab, close: closeTab })[S.tab](body);
   }
 
   // visit an entry (or one of its options), show it at the top of the Story tab and read it out
@@ -442,6 +442,10 @@
       try { var j = await post('/talk', { case: S.caseId, who: S.who, text: text }); wait.remove(); think.remove(); j.text = text; got(j); }
       catch (err) { think.remove(); toast(err.message); }
     } }, [ti, el('button', { class: 'btn', type: 'submit', text: 'Ask' })]));
+  }
+
+  function paperTab(b) {
+    b.appendChild(entryView(S.st.newspaper_title, null, S.st.newspaper));
   }
 
   function notesTab(b) {
