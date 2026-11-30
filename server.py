@@ -729,10 +729,18 @@ def mix(case, items, rate=1.0):
 
 
 SUMMARY_SYSTEM = ("You keep the casebook for a group playing a Sherlock Holmes detective game as the Baker Street "
-                  "Irregulars. From the scenes they have read, their conversations and their notes, write a short "
-                  "spoken recap: who they have met and what each said that matters, key facts (names, dates, places, "
-                  "objects), the circled letters they hold, and the open questions. Use only what is given; do not "
-                  "guess the solution or suggest where to go. Plain sentences, no markdown, under 250 words.")
+                  "Irregulars. From the scenes they have read, their conversations and their notes, write a recap in "
+                  "this order, each part starting with its heading on its own line:\n"
+                  "What we're doing here: one or two sentences on who asked the Irregulars for help, what they were "
+                  "asked to find out, and any second mystery that has come up.\n"
+                  "What happened so far: the story in order, with dates.\n"
+                  "People in the case: one line each for everyone met or mentioned, who they are and what matters; "
+                  "say 'met' or 'only mentioned'.\n"
+                  "Key facts: names, dates, places, objects and the circled letters held.\n"
+                  "Still to work out: the open questions.\n"
+                  "Use only what is given. If the text leaves someone unnamed (such as 'the woman'), keep them "
+                  "unnamed; do not assume who they are. Never guess the solution, explain what a clue means, or suggest where to go "
+                  "next. No markdown symbols, no bullets: plain sentences that read well aloud. Under 350 words.")
 
 
 def summary(case, save):
