@@ -744,13 +744,21 @@
     G.ctl.hidden = !showMap && !wide.matches;
     if (!showMap && !wide.matches) closeSheet(true);
     G.panel.classList.remove('enter');
+    // remember each tab's scroll position, so leaving the newspaper (or any tab) and coming back lands where you were
+    S.pos = S.pos || {};
+    if (!G.panel._posWatch) {
+      G.panel._posWatch = true;
+      G.panel.addEventListener('scroll', function () { if (!G.panel._building && S.tab !== 'map') S.pos[S.caseId + '|' + S.tab] = G.panel.scrollTop; }, { passive: true });
+    }
     if (showMap) { G.panel.innerHTML = ''; return; }
     var y = G.panel.scrollTop;
+    G.panel._building = true;
     G.panel.innerHTML = '';
     var inner = el('div', { class: 'panel-inner' });
     G.panel.appendChild(inner);
     ({ book: bookPanel, people: peoplePanel, paper: paperPanel, dir: dirPanel, notes: notesPanel, solve: solvePanel, table: tablePanel })[S.tab](inner);
-    if (!scrollTop) G.panel.scrollTop = y; else G.panel.scrollTop = 0;
+    G.panel.scrollTop = scrollTop ? (S.pos[S.caseId + '|' + S.tab] || 0) : y;
+    G.panel._building = false;
   }
   function panelHead(title, sub, right) {
     return el('div', { class: 'ph' }, [el('div', null, [el('h2', { text: title }), sub ? el('p', { text: sub }) : null]), right || null]);
