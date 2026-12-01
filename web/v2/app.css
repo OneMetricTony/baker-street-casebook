@@ -492,3 +492,10 @@ body { font-feature-settings: "lnum" 1; }   /* the font shorthand resets font-va
 .summary-text h4:first-child { margin-top: 4px; }
 .summary-text p { margin: 0 0 10px; }
 #map, .leaflet-container { background: radial-gradient(120% 90% at 50% 40%, #22352a 0%, #15211a 60%, #0d140f 100%); }
+
+/* easier to dismiss the block sheet: big round close button, taller grab area */
+.sheet .x { right: 10px; top: 10px; z-index: 2; }
+.sheet .x .iconbtn { width: 48px; height: 48px; border-radius: 50%; background: rgba(42,34,25,.10); color: var(--text-ink); display: grid; place-items: center; }
+.sheet .x .iconbtn:active { background: rgba(42,34,25,.22); }
+.sheet .grab { width: 56px; height: 6px; margin: 10px auto 6px; touch-action: none; }
+.sheet-head { touch-action: none; padding-right: 56px; }

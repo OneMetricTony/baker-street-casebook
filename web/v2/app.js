@@ -1276,6 +1276,7 @@
     G.ctl.querySelector('[data-k=districts]').hidden = !MAP.districts;
     map.on('click', function (e) {
       if (TABLE) return;
+      if (S.sheet) { closeSheet(); return; }       // first tap on the map just closes an open block card
       var s = nearest(e.latlng);
       if (s) selectBlock(s.block + ' ' + s.district, false);
       else if (!MAP.list.length) mapHint('Search a name or type a block like 8 NW above.');
@@ -1425,10 +1426,23 @@
     if (vis.length) {
       acts.appendChild(el('button', { class: 'btn ink', onclick: function () { S.focus = entryKey(vis[vis.length - 1]); closeSheet(); setTab('book', true); readFocused(false); } }, [icon('book', 'sm'), 'Open in casebook']));
       acts.appendChild(el('button', { class: 'btn', onclick: function () { go(prettyCode(c)); } }, ['Read again']));
+    } else if (off) {
+      acts.appendChild(el('button', { class: 'btn', onclick: function () { go(prettyCode(c)); } }, ['Check anyway', el('span', { style: { opacity: .75, fontWeight: 500 }, text: '· free if nothing is there' })]));
     } else {
       acts.appendChild(el('button', { class: 'btn wax', onclick: function () { go(prettyCode(c)); } }, ['Visit', el('span', { style: { opacity: .8, fontWeight: 500 }, text: '· 1 lead' })]));
     }
     sh.appendChild(acts);
+    // swipe the sheet down by its top (grab bar or heading) to close it
+    var y0 = null, top = sh.querySelector('.grab'), head = scroll.firstChild;
+    [top, head].forEach(function (h) {
+      if (!h) return;
+      h.addEventListener('pointerdown', function (e) { y0 = e.clientY; sh.style.transition = 'none'; });
+    });
+    sh.onpointermove = function (e) { if (y0 === null) return; var dy = Math.max(0, e.clientY - y0); sh.style.transform = 'translateY(' + dy + 'px)'; };
+    sh.onpointerup = sh.onpointercancel = function (e) {
+      if (y0 === null) return; var dy = e.clientY - y0; y0 = null; sh.style.transition = ''; sh.style.transform = '';
+      if (dy > 70) closeSheet();
+    };
     if (!refresh) { sh.classList.add('away'); void sh.offsetWidth; }
     sh.classList.remove('away');
   }
