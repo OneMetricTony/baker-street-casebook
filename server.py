@@ -1050,7 +1050,7 @@ class Room:
                     s["speaker"] = body["speaker"]
                     ch.append("switched to the %s" % SPEAKERS[s["speaker"]][3])
                 if body.get("rate") is not None:
-                    s["rate"] = max(0.6, min(1.6, float(body["rate"])))
+                    s["rate"] = max(0.6, min(2.0, float(body["rate"])))
                     ch.append("set the speed to %.2fx" % s["rate"])
                 if body.get("no_children") is not None:
                     s["no_children"] = flag(body["no_children"])

@@ -320,7 +320,7 @@
       tapBtn({ class: 'iconbtn', 'aria-label': 'Skip' }, [icon('skip')], function () { if (m.kind === 'phone') { reader.skipSeg = true; audio.pause(); if (reader.skip) reader.skip(); } else roomCmd('skip'); })]));
     var r0 = m.kind === 'room' ? roomSet().rate : SET.rate;
     var lab = el('span', { text: 'Speed ' + Number(r0).toFixed(2) + '×' });
-    var rng = el('input', { type: 'range', min: '0.6', max: '1.6', step: '0.05', value: String(r0), 'aria-label': 'Speed' });
+    var rng = el('input', { type: 'range', min: '0.6', max: '2', step: '0.05', value: String(r0), 'aria-label': 'Speed' });
     var restart = el('div');
     rng.onpointerdown = function () { NP.busyRender = true; };
     rng.oninput = function () { lab.textContent = 'Speed ' + Number(rng.value).toFixed(2) + '×'; };
@@ -470,7 +470,7 @@
     body.appendChild(el('p', { class: 'hint', text: room ? 'The speaker is shared by the whole table: anyone can pause, skip or stop it, and these settings change for everyone.' : 'Only this phone reads aloud, with its own settings.' }));
     var r0 = room ? (rs.rate || 1) : SET.rate;
     var rl = el('div', { class: 'label', text: 'Speech speed · ' + Number(r0).toFixed(2) + '×' });
-    var rate = el('input', { type: 'range', min: '0.6', max: '1.6', step: '0.05', value: String(r0), 'aria-label': 'Speech speed' });
+    var rate = el('input', { type: 'range', min: '0.6', max: '2', step: '0.05', value: String(r0), 'aria-label': 'Speech speed' });
     rate.oninput = function () { rl.textContent = 'Speech speed · ' + Number(rate.value).toFixed(2) + '×'; if (!room) { SET.rate = parseFloat(rate.value); audio.playbackRate = SET.rate; keepSet(); } };
     rate.onchange = function () { if (room) roomCmd('settings', { rate: parseFloat(rate.value) }); };
     body.appendChild(rl); body.appendChild(rate);
