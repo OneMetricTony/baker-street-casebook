@@ -1212,7 +1212,7 @@
       var off = /\b(E|S|QP)$/.test(d.code.trim());
       var sub = [d.category, d.note, off ? 'district not used in this game' : ''].filter(Boolean).join(' · ');
       r.appendChild(el('button', { class: 'res' + (d.go ? ' go' : ''), type: 'button', onclick: function () {
-        r.hidden = true; G.searchInput.blur(); selectBlock(d.code, true);
+        r.hidden = true; G.searchInput.blur(); selectBlock(d.code, true, d.go ? null : d.name);
       } }, [d.go ? icon('pin', 'sm') : null, el('span', { class: 'nm' }, [d.name, sub ? el('small', { class: off ? 'off' : '', text: sub }) : null]), el('span', { class: 'cd', text: prettyCode(d.code) })]));
     });
     if (!list.length) r.appendChild(el('div', { class: 'heard', text: 'No match in the directory. Try part of the name, or a block like 8 NW.' }));
@@ -1372,8 +1372,9 @@
   }
 
   // ================================================================== block sheet
-  function selectBlock(code, fly) {
+  function selectBlock(code, fly, picked) {
     var c = normCode(code);
+    S.picked = picked || null;                    // the name searched for: headlines the card
     if (!wide.matches && S.tab !== 'map') setTab('map');
     var s = MAP.spots[c];
     if (s && MAP.map) {
@@ -1399,6 +1400,8 @@
     var m = /^(\d+)([A-Z]+)$/.exec(c); if (!m) return;
     var num = m[1], dist = m[2], spot = MAP.spots[c];
     var listings = allDirectory().filter(function (d) { return normCode(d.code) === c; });
+    var picked = S.picked && listings.some(function (d) { return d.name === S.picked; }) ? S.picked : null;
+    if (picked) listings.sort(function (a, b) { return (b.name === picked) - (a.name === picked); });
     var vis = S.st.visited.filter(function (v) { return normCode(v.code) === c; });
     var off = /^(E|S|QP)$/.test(dist);
     var sh = G.sheet; sh.innerHTML = '';
@@ -1408,7 +1411,7 @@
     var label = spot && (spot.label || spot.landmark);
     scroll.appendChild(el('div', { class: 'sheet-head' }, [
       el('div', { class: 'bigcode' }, [num, el('span', { text: dist })]),
-      el('div', { class: 'where' }, [el('b', { text: label || (listings[0] && listings[0].name) || 'Block ' + num }), (DISTRICTS[dist] || dist) + ' district' + (spot && spot.uncertain ? ' · position approximate' : '')])]));
+      el('div', { class: 'where' }, [el('b', { text: picked || label || (listings[0] && listings[0].name) || 'Block ' + num }), (DISTRICTS[dist] || dist) + ' district' + (spot && spot.uncertain ? ' · position approximate' : '')])]));
     if (vis.length) {
       var who = vis[vis.length - 1].by;
       var st = el('div', { class: 'status done' }); st.innerHTML = '<span class="mini-seal">' + sealSvg() + '</span>';
@@ -1417,7 +1420,7 @@
     } else if (off) scroll.appendChild(el('div', { class: 'status', text: 'The ' + (DISTRICTS[dist] || dist) + ' district is not used in this game unless the case says so.' }));
     if (listings.length) {
       var ul = el('ul', { class: 'listing' });
-      listings.slice(0, 30).forEach(function (d) { ul.appendChild(el('li', null, [d.name, (d.category || d.note) ? el('small', { text: [d.category, d.note].filter(Boolean).join(' · ') }) : null])); });
+      listings.slice(0, 30).forEach(function (d) { ul.appendChild(el('li', { style: d.name === picked ? { fontWeight: 600, color: '#6d2018' } : null }, [d.name, (d.category || d.note) ? el('small', { text: [d.category, d.note].filter(Boolean).join(' · ') }) : null])); });
       scroll.appendChild(el('div', { class: 'sec', style: { color: '#7a5a22', margin: '16px 0 0' }, text: 'In the London Directory' }));
       scroll.appendChild(ul);
     } else scroll.appendChild(el('p', { class: 'hint', style: { marginTop: '12px' }, text: 'Nobody is listed at this block in the directory.' }));
