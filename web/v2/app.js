@@ -57,6 +57,7 @@
     lens: '<circle cx="10" cy="10" r="6"/><path d="M14.5 14.5L20 20"/><path d="M7.5 9a2.8 2.8 0 0 1 2.5-2"/>',
     accuse: '<path d="M5 20h14M7 20V9l5-4 5 4v11"/><path d="M10 20v-5h4v5"/>',
     reset: '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5"/>',
+    directory: '<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z"/><path d="M5 18a2 2 0 0 1 2-2h12"/><path d="M9 8h6M9 11h4"/>',
     cases: '<path d="M3.5 7.5h6l2 2h9v9.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M3.5 7.5V5.5A1.5 1.5 0 0 1 5 4h4.5l2 2H18"/>'
   };
   function icon(name, cls) {
@@ -715,7 +716,7 @@
     var st = S.st;
     return [['map', 'Map', 'map'], ['book', 'Casebook', 'book'], ['people', 'People', 'people']]
       .concat(st.newspaper && st.newspaper.length ? [['paper', 'Paper', 'paper']] : [])
-      .concat([['notes', 'Notes', 'quill'], ['solve', st.closed ? 'Solution' : 'Solve', 'solve']]);
+      .concat([['dir', 'Directory', 'directory'], ['notes', 'Notes', 'quill'], ['solve', st.closed ? 'Solution' : 'Solve', 'solve']]);
   }
   function renderTabs() {
     if (TABLE) { G.tabs.hidden = true; return; }
@@ -748,7 +749,7 @@
     G.panel.innerHTML = '';
     var inner = el('div', { class: 'panel-inner' });
     G.panel.appendChild(inner);
-    ({ book: bookPanel, people: peoplePanel, paper: paperPanel, notes: notesPanel, solve: solvePanel, table: tablePanel })[S.tab](inner);
+    ({ book: bookPanel, people: peoplePanel, paper: paperPanel, dir: dirPanel, notes: notesPanel, solve: solvePanel, table: tablePanel })[S.tab](inner);
     if (!scrollTop) G.panel.scrollTop = y; else G.panel.scrollTop = 0;
   }
   function panelHead(title, sub, right) {
@@ -1217,6 +1218,89 @@
     });
     if (!list.length) r.appendChild(el('div', { class: 'heard', text: 'No match in the directory. Try part of the name, or a block like 8 NW.' }));
     r.hidden = false;
+  }
+
+  // ================================================================== directory (phone book) tab
+  function dirPanel(b) {
+    b.appendChild(panelHead('London Directory', 'Tap an entry to see it on the map. Reading it there costs a lead.'));
+    if (!S.dir || !S.informants) {
+      b.appendChild(el('p', { class: 'hint', text: 'Opening the directory…' }));
+      post('/directory', { case: S.caseId }).then(function (j) { S.dir = j.entries; S.informants = j.informants || []; if (S.tab === 'dir') renderPanel(false); }).catch(function () {});
+      return;
+    }
+    var D = S.dirView = S.dirView || { mode: 'az', letter: 'A', q: '' };
+    var norm = function (x) { return String(x || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' '); };
+    var people = S.dir.filter(function (d) { return !/^Map:/.test(d.category || ''); });
+    var streets = S.dir.filter(function (d) { return /^Map:/.test(d.category || ''); });
+    var off = function (code) { return /\b(E|S|QP)$/.test(String(code).trim()); };
+    function row(d, sub) {
+      var o = off(d.code);
+      return el('button', { class: 'dir-row' + (o ? ' off' : ''), type: 'button', onclick: function () { selectBlock(d.code, true, d.name); } }, [
+        el('span', { class: 'nm' }, [d.name, sub ? el('small', { text: sub }) : null]),
+        el('span', { class: 'cd', text: prettyCode(d.code) })]);
+    }
+    // filter box
+    var box = el('input', { type: 'search', class: 'dir-q', placeholder: 'Filter the directory…', value: D.q, autocomplete: 'off', autocorrect: 'off', spellcheck: 'false' });
+    var list = el('div', { class: 'dir-list' });
+    b.appendChild(el('div', { class: 'dir-bar' }, [box]));
+    // informants: the box's informant sheet, the same in every case
+    var inf = S.informants || [];
+    if (inf.length) {
+      b.appendChild(sec('Informants'));
+      var grid = el('div', { class: 'informants' });
+      inf.forEach(function (d) {
+        var m = /^(.*?)\s*\((.*)\)\s*$/.exec(d.name), nm = m ? m[1] : d.name, role = m ? m[2] : '';
+        grid.appendChild(el('button', { class: 'inf', type: 'button', onclick: function () { selectBlock(d.code, true, d.name); } }, [
+          el('span', { class: 'cd', text: prettyCode(d.code) }), el('b', { text: nm }), role ? el('em', { text: role }) : null,
+          d.note ? el('small', { text: d.note }) : null]));
+      });
+      b.appendChild(grid);
+    }
+    // addresses this case's own booklet adds (some cases list extra places)
+    var own = (S.st.directory || []).filter(function (d) { return !inf.some(function (i) { return normCode(i.code) === normCode(d.code) && i.name === d.name; }); });
+    if (own.length) {
+      b.appendChild(sec('Also in this case'));
+      own.forEach(function (d) { b.appendChild(row(d, d.note)); });
+    }
+    // view switch
+    var modes = [['az', 'A to Z'], ['cat', 'By category'], ['streets', 'Streets & places']];
+    var seg = el('div', { class: 'dir-seg' });
+    modes.forEach(function (m) { seg.appendChild(el('button', { type: 'button', class: D.mode === m[0] ? 'on' : '', onclick: function () { D.mode = m[0]; D.q = ''; renderPanel(false); } }, [m[1]])); });
+    b.appendChild(sec('Phone book'));
+    b.appendChild(seg);
+    var letters = el('div', { class: 'dir-letters' });
+    b.appendChild(letters);
+    b.appendChild(list);
+    function fill() {
+      list.innerHTML = ''; letters.innerHTML = '';
+      var q = norm(D.q).trim().split(/\s+/).filter(Boolean);
+      var match = function (d) { var hay = norm(d.name + ' ' + (d.category || '') + ' ' + (d.note || '') + ' ' + d.code); return q.every(function (w) { return hay.indexOf(w) !== -1; }); };
+      if (q.length) {
+        var hits = S.dir.filter(match).slice(0, 200);
+        if (!hits.length) list.appendChild(el('p', { class: 'hint', text: 'No match. Try part of a surname or a block like 8 NW.' }));
+        hits.forEach(function (d) { list.appendChild(row(d, d.category ? d.category.replace(/^Map: /, 'Map · ') : d.note)); });
+        return;
+      }
+      if (D.mode === 'az') {
+        var first = function (d) { var c = d.name.replace(/^[^A-Za-z]+/, '').charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
+        var byL = {}; people.filter(function (d) { return !d.category; }).forEach(function (d) { (byL[first(d)] = byL[first(d)] || []).push(d); });
+        Object.keys(byL).sort().forEach(function (L) {
+          letters.appendChild(el('button', { type: 'button', class: L === D.letter ? 'on' : '', onclick: function () { D.letter = L; fill(); } }, [L]));
+        });
+        (byL[D.letter] || []).slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (d) { list.appendChild(row(d, d.note)); });
+      } else if (D.mode === 'cat') {
+        var cats = {}; people.filter(function (d) { return d.category; }).forEach(function (d) { (cats[d.category] = cats[d.category] || []).push(d); });
+        Object.keys(cats).sort().forEach(function (c) {
+          var det = el('details', { class: 'dir-cat' }, [el('summary', null, [c, el('span', { text: String(cats[c].length) })])]);
+          cats[c].forEach(function (d) { det.appendChild(row(d)); });
+          list.appendChild(det);
+        });
+      } else {
+        streets.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (d) { list.appendChild(row(d, (d.note || '').replace(/^near blocks /, 'Near ') )); });
+      }
+    }
+    var t; box.oninput = function () { clearTimeout(t); t = setTimeout(function () { D.q = box.value; fill(); }, 120); };
+    fill();
   }
 
   // ================================================================== map

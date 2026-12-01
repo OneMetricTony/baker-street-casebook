@@ -1307,7 +1307,9 @@ def api(path, body, raw=None):
     if path == "/summary":
         return {"text": summary(case, save)}
     if path == "/directory":
-        return {"entries": london_directory()}
+        inf_file = os.path.join(CASES, "_informants.json")   # the box's informant sheet, same in every case
+        informants = json.load(open(inf_file, encoding="utf-8")) if os.path.exists(inf_file) else []
+        return {"entries": london_directory(), "informants": informants}
     if path == "/find":
         heard, text = None, body.get("text", "")
         if raw is not None:
